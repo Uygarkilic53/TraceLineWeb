@@ -1,0 +1,19 @@
+# Ignore local environment secrets
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+
+# Ignore executables and binaries
+*.exe
+api.exe
+traceline-api
+traceline-seed
+tmp/
+/tmp
+
+# Git and logs
+.git
+.gitignore
+*.log

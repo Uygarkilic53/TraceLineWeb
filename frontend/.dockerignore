@@ -1,0 +1,21 @@
+# Dependencies and builds
+node_modules/
+dist/
+.vite/
+
+# Environment files
+.env
+.env.*
+*.local
+!.env.example
+
+# Documentation (as instructed)
+docs/
+**/docs/
+
+# Git and logs
+.git
+.gitignore
+*.log
+playwright-report/
+test-results/
