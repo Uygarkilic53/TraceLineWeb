@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 const (
 	RefreshTokenCookieName = "refresh_token"
+	AccessTokenCookieName  = "access_token"
 )
 
 // AuthController handles incoming HTTP requests for authentication.
@@ -48,15 +50,17 @@ func NewAuthHandler(service *auth.Service, frontendURL string) *AuthController {
 
 // Request and Response DTOs
 type RegisterRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	FullName string `json:"full_name"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	FullName   string `json:"full_name"`
+	RememberMe *bool  `json:"remember_me,omitempty"`
 }
 
 func (r *RegisterRequest) UnmarshalJSON(data []byte) error {
 	type Alias RegisterRequest
 	aux := &struct {
-		FullNameCamel string `json:"fullName"`
+		FullNameCamel   string `json:"fullName"`
+		RememberMeCamel *bool  `json:"rememberMe"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -67,12 +71,33 @@ func (r *RegisterRequest) UnmarshalJSON(data []byte) error {
 	if r.FullName == "" && aux.FullNameCamel != "" {
 		r.FullName = aux.FullNameCamel
 	}
+	if r.RememberMe == nil && aux.RememberMeCamel != nil {
+		r.RememberMe = aux.RememberMeCamel
+	}
 	return nil
 }
 
 type LoginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	RememberMe *bool  `json:"remember_me,omitempty"`
+}
+
+func (r *LoginRequest) UnmarshalJSON(data []byte) error {
+	type Alias LoginRequest
+	aux := &struct {
+		RememberMeCamel *bool `json:"rememberMe"`
+		*Alias
+	}{
+		Alias: (*Alias)(r),
+	}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if r.RememberMe == nil && aux.RememberMeCamel != nil {
+		r.RememberMe = aux.RememberMeCamel
+	}
+	return nil
 }
 
 type ForgotPasswordRequest struct {
@@ -177,16 +202,17 @@ func (h *AuthController) Register(c echo.Context) error {
 	}
 
 	result, err := h.service.Register(c.Request().Context(), auth.RegisterDTO{
-		Email:    req.Email,
-		Password: req.Password,
-		FullName: req.FullName,
+		Email:      req.Email,
+		Password:   req.Password,
+		FullName:   req.FullName,
+		RememberMe: req.RememberMe,
 	})
 	if err != nil {
 		status, code, msg := middleware.MapDomainError(err)
 		return middleware.ErrorResponse(c, status, code, msg, nil)
 	}
 
-	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshTokenExpiresAt)
+	h.setAuthCookies(c, result)
 
 	return c.JSON(http.StatusCreated, AuthResponse{
 		AccessToken:      result.AccessToken,
@@ -213,15 +239,16 @@ func (h *AuthController) Login(c echo.Context) error {
 	}
 
 	result, err := h.service.Login(c.Request().Context(), auth.LoginDTO{
-		Email:    req.Email,
-		Password: req.Password,
+		Email:      req.Email,
+		Password:   req.Password,
+		RememberMe: req.RememberMe,
 	})
 	if err != nil {
 		status, code, msg := middleware.MapDomainError(err)
 		return middleware.ErrorResponse(c, status, code, msg, nil)
 	}
 
-	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshTokenExpiresAt)
+	h.setAuthCookies(c, result)
 
 	return c.JSON(http.StatusOK, AuthResponse{
 		AccessToken:      result.AccessToken,
@@ -309,12 +336,14 @@ func (h *AuthController) RefreshToken(c echo.Context) error {
 
 	result, err := h.service.RefreshToken(c.Request().Context(), rawToken)
 	if err != nil {
-		h.clearRefreshTokenCookie(c)
+		if errors.Is(err, domain.ErrInvalidToken) || errors.Is(err, domain.ErrTokenExpired) || errors.Is(err, domain.ErrTokenReuse) {
+			h.clearAuthCookies(c)
+		}
 		status, code, msg := middleware.MapDomainError(err)
 		return middleware.ErrorResponse(c, status, code, msg, nil)
 	}
 
-	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshTokenExpiresAt)
+	h.setAuthCookies(c, result)
 
 	return c.JSON(http.StatusOK, AuthResponse{
 		AccessToken:      result.AccessToken,
@@ -325,7 +354,7 @@ func (h *AuthController) RefreshToken(c echo.Context) error {
 
 // Logout handles POST /api/v1/auth/logout
 // @Summary Sign out user and revoke refresh token
-// @Description Clears the refresh token session cookie and revokes the active token in repository.
+// @Description Clears the refresh and access token cookies and revokes the active token in repository.
 // @Tags auth
 // @Accept json
 // @Produce json
@@ -336,7 +365,7 @@ func (h *AuthController) Logout(c echo.Context) error {
 	if rawToken != "" {
 		_ = h.service.Logout(c.Request().Context(), rawToken)
 	}
-	h.clearRefreshTokenCookie(c)
+	h.clearAuthCookies(c)
 	return c.JSON(http.StatusOK, MessageResponse{
 		Message: "Logged out successfully",
 	})
@@ -411,7 +440,7 @@ func (h *AuthController) OAuthAuthorize(c echo.Context) error {
 		Path:     "/api/v1/auth/oauth",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   c.Request().TLS != nil,
+		Secure:   isHTTPSRequest(c),
 	}
 	c.SetCookie(stateCookie)
 
@@ -470,6 +499,7 @@ func (h *AuthController) OAuthCallback(c echo.Context) error {
 		Path:     "/api/v1/auth/oauth",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPSRequest(c),
 		MaxAge:   -1,
 	})
 
@@ -486,7 +516,7 @@ func (h *AuthController) OAuthCallback(c echo.Context) error {
 		return c.Redirect(http.StatusTemporaryRedirect, errRedirect)
 	}
 
-	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshTokenExpiresAt)
+	h.setAuthCookies(c, result)
 
 	// Redirect to frontend with oauth_success=true (cookie is set for refresh token exchange)
 	successRedirect := fmt.Sprintf("%s/auth?oauth_success=true", h.frontendURL)
@@ -526,7 +556,7 @@ func (h *AuthController) OAuthLogin(c echo.Context) error {
 		return middleware.ErrorResponse(c, status, code, msg, nil)
 	}
 
-	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshTokenExpiresAt)
+	h.setAuthCookies(c, result)
 
 	return c.JSON(http.StatusOK, AuthResponse{
 		AccessToken:      result.AccessToken,
@@ -543,15 +573,67 @@ func generateRandomHex(byteCount int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (h *AuthController) setRefreshTokenCookie(c echo.Context, token string, expires time.Time) {
+func isHTTPSRequest(c echo.Context) bool {
+	if c.Request().TLS != nil {
+		return true
+	}
+	return strings.EqualFold(c.Request().Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func maxAgeFromExpires(expires time.Time) int {
+	seconds := int(time.Until(expires).Seconds())
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
+}
+
+func (h *AuthController) setAuthCookies(c echo.Context, result *auth.AuthResult) {
+	if result == nil {
+		return
+	}
+	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshTokenExpiresAt, result.RememberMe)
+	h.setAccessTokenCookie(c, result.AccessToken, result.RememberMe)
+}
+
+func (h *AuthController) clearAuthCookies(c echo.Context) {
+	h.clearRefreshTokenCookie(c)
+	h.clearAccessTokenCookie(c)
+}
+
+func (h *AuthController) setRefreshTokenCookie(c echo.Context, token string, expires time.Time, rememberMe bool) {
 	cookie := &http.Cookie{
 		Name:     RefreshTokenCookieName,
 		Value:    token,
-		Expires:  expires,
 		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   c.Request().TLS != nil,
+		Secure:   isHTTPSRequest(c),
+	}
+	if rememberMe {
+		cookie.Expires = expires
+		cookie.MaxAge = maxAgeFromExpires(expires)
+	}
+	c.SetCookie(cookie)
+}
+
+func (h *AuthController) setAccessTokenCookie(c echo.Context, token string, rememberMe bool) {
+	cookie := &http.Cookie{
+		Name:     AccessTokenCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPSRequest(c),
+	}
+	if rememberMe {
+		ttl := h.service.AccessTokenExpires()
+		if ttl <= 0 {
+			ttl = 15 * time.Minute
+		}
+		expires := time.Now().Add(ttl)
+		cookie.Expires = expires
+		cookie.MaxAge = maxAgeFromExpires(expires)
 	}
 	c.SetCookie(cookie)
 }
@@ -564,6 +646,21 @@ func (h *AuthController) clearRefreshTokenCookie(c echo.Context) {
 		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPSRequest(c),
+		MaxAge:   -1,
+	}
+	c.SetCookie(cookie)
+}
+
+func (h *AuthController) clearAccessTokenCookie(c echo.Context) {
+	cookie := &http.Cookie{
+		Name:     AccessTokenCookieName,
+		Value:    "",
+		Expires:  time.Unix(0, 0),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPSRequest(c),
 		MaxAge:   -1,
 	}
 	c.SetCookie(cookie)

@@ -123,6 +123,9 @@ async function handleSubmit(): Promise<void> {
 
     <!-- Modal Box -->
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create Project"
       class="relative z-10 w-full max-w-md rounded-2xl bg-surface-container-low border border-outline-variant/20 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[90vh]"
     >
       <!-- Header -->

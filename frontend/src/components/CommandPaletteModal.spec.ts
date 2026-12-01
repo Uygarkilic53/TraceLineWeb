@@ -114,4 +114,58 @@ describe('CommandPaletteModal', () => {
     expect(router.currentRoute.value.path).toBe('/w/acme/projects/proj-1');
     expect(router.currentRoute.value.query.issue).toBe('iss-2');
   });
+
+  it('matches navigation and action items when searching by shortcut text (e.g. gi, g i, gc, gt, gw)', async () => {
+    const router = makeTestRouter();
+    await router.push('/workspaces/acme/cycles');
+    await router.isReady();
+
+    const queryClient = new QueryClient();
+    const workspaceStore = useWorkspaceStore();
+
+    workspaceStore.setCurrentWorkspace({ id: 'ws-1', name: 'Acme', slug: 'acme', role: 'owner' });
+    workspaceStore.setProjects([
+      { id: 'proj-1', workspaceId: 'ws-1', name: 'Core API', key: 'ENG', description: null },
+    ]);
+    workspaceStore.setCurrentProject(workspaceStore.projects[0]);
+
+    const wrapper = mount(CommandPaletteModal, {
+      props: { isOpen: true },
+      global: {
+        plugins: [router, [VueQueryPlugin, { queryClient }]],
+      },
+    });
+    await flushPromises();
+
+    const input = wrapper.find('[data-testid="command-palette-input"]');
+    const root = wrapper.find('[data-testid="command-palette-modal"]');
+
+    await input.setValue('gi');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Go to Issues Board');
+
+    await input.setValue('gc');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Go to Cycles & Sprints');
+
+    await input.setValue('gt');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Go to Telemetry & Audit Log');
+
+    await input.setValue('gw');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Go to Workspaces');
+
+    await input.setValue('shift+t');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Toggle Theme (Dark / Light)');
+
+    await input.setValue('g i');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Go to Issues Board');
+
+    await root.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/w/acme/projects/proj-1');
+  });
 });

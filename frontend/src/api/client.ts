@@ -3,22 +3,41 @@
  */
 
 import type { StandardErrorEnvelope } from '@/types/schema';
+import { isJwtExpiringSoon } from '@/utils/jwt';
 
-type RefreshSessionHandler = () => Promise<boolean>;
+type RefreshSessionHandler = (options?: { forceRefresh?: boolean }) => Promise<boolean>;
 type UnauthorizedHandler = () => void;
 
-let refreshSessionHandler: RefreshSessionHandler | null = null;
-let unauthorizedHandler: UnauthorizedHandler | null = null;
+interface AuthHandlerRegistry {
+  refreshSessionHandler: RefreshSessionHandler | null;
+  unauthorizedHandler: UnauthorizedHandler | null;
+}
+
+const AUTH_HANDLER_KEY = '__tracelineAuthHandlers__';
+
+function getAuthRegistry(): AuthHandlerRegistry {
+  const g = globalThis as typeof globalThis & {
+    [AUTH_HANDLER_KEY]?: AuthHandlerRegistry;
+  };
+  if (!g[AUTH_HANDLER_KEY]) {
+    g[AUTH_HANDLER_KEY] = {
+      refreshSessionHandler: null,
+      unauthorizedHandler: null,
+    };
+  }
+  return g[AUTH_HANDLER_KEY];
+}
 
 export function setAuthHandlers(handlers: {
   refreshSession?: RefreshSessionHandler;
   onUnauthorized?: UnauthorizedHandler;
 }): void {
+  const registry = getAuthRegistry();
   if (handlers.refreshSession) {
-    refreshSessionHandler = handlers.refreshSession;
+    registry.refreshSessionHandler = handlers.refreshSession;
   }
   if (handlers.onUnauthorized) {
-    unauthorizedHandler = handlers.onUnauthorized;
+    registry.unauthorizedHandler = handlers.onUnauthorized;
   }
 }
 
@@ -85,10 +104,19 @@ export async function request<T>(
   });
 
   if (res.status === 401) {
+    const registry = getAuthRegistry();
     let refreshed = false;
-    if (refreshSessionHandler) {
+    let usedAdoptedToken = false;
+    const latestToken = typeof localStorage !== 'undefined'
+      ? localStorage.getItem('traceline_access_token')
+      : null;
+
+    if (latestToken && latestToken !== token && !isJwtExpiringSoon(latestToken, 10_000)) {
+      refreshed = true;
+      usedAdoptedToken = true;
+    } else if (registry.refreshSessionHandler) {
       try {
-        refreshed = await refreshSessionHandler();
+        refreshed = await registry.refreshSessionHandler();
       } catch {
         refreshed = false;
       }
@@ -103,10 +131,35 @@ export async function request<T>(
         headers: buildHeaders(options.headers, options.body, freshToken),
         credentials: 'include',
       });
+
+      if (res.status === 401 && usedAdoptedToken && registry.refreshSessionHandler) {
+        let hardRefreshed = false;
+        try {
+          hardRefreshed = await registry.refreshSessionHandler({ forceRefresh: true });
+        } catch {
+          hardRefreshed = false;
+        }
+        refreshed = hardRefreshed;
+        if (hardRefreshed) {
+          const rotatedToken = typeof localStorage !== 'undefined'
+            ? localStorage.getItem('traceline_access_token')
+            : null;
+          res = await fetch(url, {
+            ...options,
+            headers: buildHeaders(options.headers, options.body, rotatedToken),
+            credentials: 'include',
+          });
+        }
+      }
     }
 
     if (res.status === 401) {
-      unauthorizedHandler?.();
+      const stillHasToken = typeof localStorage !== 'undefined'
+        ? !!localStorage.getItem('traceline_access_token')
+        : false;
+      if (refreshed || !stillHasToken || !registry.refreshSessionHandler) {
+        registry.unauthorizedHandler?.();
+      }
     }
   }
 

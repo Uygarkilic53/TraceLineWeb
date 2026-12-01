@@ -4,7 +4,13 @@ import { useRouter } from 'vue-router';
 import { useBoardStore } from '@/stores/boardStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useToast } from '@/composables/useToast';
-import { useCommandPalette } from '@/composables/useCommandPalette';
+import {
+  useCommandPalette,
+  getIssuesBoardPath,
+  getCyclesPath,
+  getTelemetryPath,
+  getWorkspacesPath,
+} from '@/composables/useCommandPalette';
 import LoadingSpinner from '@/components/LoadingSpinner.vue';
 import type { Issue } from '@/types/schema';
 import {
@@ -79,12 +85,35 @@ const matchedProjects = computed(() => {
   );
 });
 
+function matchesCommandFilter(item: PaletteItem, rawQuery: string): boolean {
+  const q = rawQuery.toLowerCase().trim();
+  if (!q) return true;
+  if (item.label.toLowerCase().includes(q)) return true;
+  if (item.sublabel && item.sublabel.toLowerCase().includes(q)) return true;
+  if (item.shortcut) {
+    const shortcutLower = item.shortcut.toLowerCase();
+    const shortcutNormalized = shortcutLower.replace(/⇧/g, 'shift').replace(/\s+/g, ' ').trim();
+    const queryNormalized = q.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim();
+    const shortcutCompact = shortcutNormalized.replace(/\s+/g, '');
+    const queryCompact = queryNormalized.replace(/\s+/g, '');
+    if (
+      shortcutLower.includes(q) ||
+      shortcutNormalized.includes(queryNormalized) ||
+      (queryCompact.length > 0 && shortcutCompact === queryCompact)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const navigationItems = computed<PaletteItem[]>(() => {
   const slug = workspaceStore.activeSlug;
   const projectId = workspaceStore.currentProject?.id;
-  const boardPath = slug && projectId ? `/w/${slug}/projects/${projectId}` : '/board';
-  const cyclesPath = slug ? `/workspaces/${slug}/cycles` : '/cycles';
-  const telemetryPath = slug ? `/workspaces/${slug}/telemetry` : '/telemetry';
+  const boardPath = getIssuesBoardPath(slug, projectId);
+  const cyclesPath = getCyclesPath(slug);
+  const telemetryPath = getTelemetryPath(slug);
+  const workspacesPath = getWorkspacesPath();
 
   const nav: PaletteItem[] = [
     {
@@ -117,17 +146,11 @@ const navigationItems = computed<PaletteItem[]>(() => {
       label: 'Go to Workspaces',
       sublabel: 'Switch or provision workspaces',
       shortcut: 'G W',
-      run: () => handleNavigate('/workspaces'),
+      run: () => handleNavigate(workspacesPath),
     },
   ];
 
-  const q = searchQuery.value.toLowerCase().trim();
-  if (!q) return nav;
-  return nav.filter(
-    (item) =>
-      item.label.toLowerCase().includes(q) ||
-      (item.sublabel && item.sublabel.toLowerCase().includes(q))
-  );
+  return nav.filter((item) => matchesCommandFilter(item, searchQuery.value));
 });
 
 const actionItems = computed<PaletteItem[]>(() => {
@@ -166,7 +189,7 @@ const actionItems = computed<PaletteItem[]>(() => {
     section: 'actions',
     label: `Switch Workspace (${workspaceStore.activeWorkspaceName})`,
     shortcut: 'G W',
-    run: () => handleNavigate('/workspaces'),
+    run: () => handleNavigate(getWorkspacesPath()),
   });
 
   actions.push({
@@ -177,13 +200,7 @@ const actionItems = computed<PaletteItem[]>(() => {
     run: () => handleToggleTheme(),
   });
 
-  const q = searchQuery.value.toLowerCase().trim();
-  if (!q) return actions;
-  return actions.filter(
-    (item) =>
-      item.label.toLowerCase().includes(q) ||
-      (item.sublabel && item.sublabel.toLowerCase().includes(q))
-  );
+  return actions.filter((item) => matchesCommandFilter(item, searchQuery.value));
 });
 
 const issueItems = computed<PaletteItem[]>(() =>

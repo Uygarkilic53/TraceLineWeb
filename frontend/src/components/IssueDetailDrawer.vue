@@ -635,6 +635,9 @@ function formatDate(dateStr?: string | null): string {
 
     <!-- Slide-over Drawer Panel -->
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Issue Details"
       class="relative z-10 w-full max-w-2xl sm:max-w-3xl bg-surface-container-low shadow-2xl flex flex-col h-full border-l border-outline-variant/30 overflow-hidden animate-in slide-in-from-right duration-200"
     >
       <!-- Top Navigation & Key Bar -->

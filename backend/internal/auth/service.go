@@ -10,22 +10,30 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"traceline/internal/domain"
 )
 
+const (
+	sessionRefreshExpires = 24 * time.Hour
+	refreshGracePeriod    = 15 * time.Second
+)
+
 // DTOs for Service layer
 type RegisterDTO struct {
-	Email    string
-	Password string
-	FullName string
+	Email      string
+	Password   string
+	FullName   string
+	RememberMe *bool
 }
 
 type LoginDTO struct {
-	Email    string
-	Password string
+	Email      string
+	Password   string
+	RememberMe *bool
 }
 
 type AuthResult struct {
@@ -33,6 +41,21 @@ type AuthResult struct {
 	AccessToken           string
 	RefreshToken          string
 	RefreshTokenExpiresAt time.Time
+	RememberMe            bool
+}
+
+type recentRefreshEntry struct {
+	result       *AuthResult
+	familyID     string
+	userID       string
+	newTokenHash string
+	expiresAt    time.Time
+}
+
+type refreshFlight struct {
+	done   chan struct{}
+	result *AuthResult
+	err    error
 }
 
 type Service struct {
@@ -44,6 +67,10 @@ type Service struct {
 	avatarStorage       AvatarStorage
 	frontendURL         string
 	refreshTokenExpires time.Duration
+
+	refreshMu       sync.Mutex
+	recentRefreshes map[string]*recentRefreshEntry
+	refreshFlights  map[string]*refreshFlight
 }
 
 func NewService(
@@ -70,7 +97,17 @@ func NewService(
 		avatarStorage:       NewNoopAvatarStorage(),
 		frontendURL:         frontendURL,
 		refreshTokenExpires: refreshTokenExpires,
+		recentRefreshes:     make(map[string]*recentRefreshEntry),
+		refreshFlights:      make(map[string]*refreshFlight),
 	}
+}
+
+// AccessTokenExpires returns the configured access token lifetime.
+func (s *Service) AccessTokenExpires() time.Duration {
+	if s.tokenManager == nil {
+		return 15 * time.Minute
+	}
+	return s.tokenManager.AccessExpires()
 }
 
 // SetAvatarStorage configures the avatar storage backend (e.g. Cloudinary).
@@ -122,7 +159,7 @@ func (s *Service) Register(ctx context.Context, dto RegisterDTO) (*AuthResult, e
 		return nil, err
 	}
 
-	return s.issueAuthSession(ctx, user)
+	return s.issueAuthSession(ctx, user, resolveRememberMe(dto.RememberMe))
 }
 
 // Login verifies user credentials and issues tokens.
@@ -145,7 +182,7 @@ func (s *Service) Login(ctx context.Context, dto LoginDTO) (*AuthResult, error) 
 		return nil, domain.ErrInvalidCredentials
 	}
 
-	return s.issueAuthSession(ctx, user)
+	return s.issueAuthSession(ctx, user, resolveRememberMe(dto.RememberMe))
 }
 
 // ForgotPassword generates a secure single-use token and dispatches an email via Maildog.
@@ -229,16 +266,54 @@ func (s *Service) ResetPassword(ctx context.Context, rawToken, newPassword strin
 		return fmt.Errorf("mark token used: %w", err)
 	}
 
+	s.invalidateRecentRefreshUser(record.UserID)
+
 	return nil
 }
 
-// RefreshToken implements Refresh Token Rotation with reuse detection.
+// RefreshToken implements Refresh Token Rotation with reuse detection and
+// a short concurrent-refresh grace window so multi-tab or parallel 401 retries
+// do not falsely invalidate an active user session.
 func (s *Service) RefreshToken(ctx context.Context, rawRefreshToken string) (*AuthResult, error) {
 	if strings.TrimSpace(rawRefreshToken) == "" {
 		return nil, domain.ErrInvalidToken
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	tokenHash := domain.HashToken(rawRefreshToken)
+
+	s.refreshMu.Lock()
+	flight, exists := s.refreshFlights[tokenHash]
+	if !exists {
+		flight = &refreshFlight{done: make(chan struct{})}
+		s.refreshFlights[tokenHash] = flight
+		go func() {
+			opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+
+			res, err := s.executeRefreshToken(opCtx, tokenHash)
+
+			s.refreshMu.Lock()
+			flight.result = cloneAuthResult(res)
+			flight.err = err
+			delete(s.refreshFlights, tokenHash)
+			close(flight.done)
+			s.refreshMu.Unlock()
+		}()
+	}
+	s.refreshMu.Unlock()
+
+	select {
+	case <-flight.done:
+		return cloneAuthResult(flight.result), flight.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Service) executeRefreshToken(ctx context.Context, tokenHash string) (*AuthResult, error) {
 	record, err := s.repo.GetRefreshTokenByHash(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -251,8 +326,12 @@ func (s *Service) RefreshToken(ctx context.Context, rawRefreshToken string) (*Au
 	evalErr := domain.EvaluateTokenRefresh(record, now)
 	if evalErr != nil {
 		if errors.Is(evalErr, domain.ErrTokenReuse) {
+			if graceRes := s.tryResolveRecentRefresh(ctx, tokenHash, now); graceRes != nil {
+				return graceRes, nil
+			}
 			// Invalidate all tokens belonging to this family (potential theft)
 			_ = s.repo.RevokeRefreshTokenFamily(ctx, record.FamilyID)
+			s.invalidateRecentRefreshFamily(record.FamilyID)
 		}
 		return nil, evalErr
 	}
@@ -260,7 +339,11 @@ func (s *Service) RefreshToken(ctx context.Context, rawRefreshToken string) (*Au
 	// Revoke current refresh token
 	if err := s.repo.RevokeRefreshToken(ctx, record.ID); err != nil {
 		if errors.Is(err, domain.ErrTokenReuse) {
+			if graceRes := s.tryResolveRecentRefresh(ctx, tokenHash, now); graceRes != nil {
+				return graceRes, nil
+			}
 			_ = s.repo.RevokeRefreshTokenFamily(ctx, record.FamilyID)
+			s.invalidateRecentRefreshFamily(record.FamilyID)
 			return nil, domain.ErrTokenReuse
 		}
 		return nil, fmt.Errorf("revoke old refresh token: %w", err)
@@ -271,18 +354,20 @@ func (s *Service) RefreshToken(ctx context.Context, rawRefreshToken string) (*Au
 		return nil, fmt.Errorf("get user for refresh: %w", err)
 	}
 
-	// Issue new token under same family_id
+	// Issue new token under same family_id, preserving remember-me persistence
 	newRawToken, err := generateRandomHex(32)
 	if err != nil {
 		return nil, fmt.Errorf("generate rotated token: %w", err)
 	}
 
-	newExpiresAt := now.Add(s.refreshTokenExpires)
+	rememberMe := s.isRememberMeRecord(record)
+	newExpiresAt := now.Add(s.refreshDurationForRememberMe(rememberMe))
+	newTokenHash := domain.HashToken(newRawToken)
 	newRecord := &domain.RefreshTokenRecord{
 		ID:        uuid.New().String(),
 		UserID:    user.ID,
 		FamilyID:  record.FamilyID,
-		TokenHash: domain.HashToken(newRawToken),
+		TokenHash: newTokenHash,
 		ExpiresAt: newExpiresAt,
 		RevokedAt: nil,
 		CreatedAt: now,
@@ -297,15 +382,18 @@ func (s *Service) RefreshToken(ctx context.Context, rawRefreshToken string) (*Au
 		return nil, fmt.Errorf("issue access token: %w", err)
 	}
 
-	return &AuthResult{
+	res := &AuthResult{
 		User:                  user,
 		AccessToken:           accessToken,
 		RefreshToken:          newRawToken,
 		RefreshTokenExpiresAt: newExpiresAt,
-	}, nil
+		RememberMe:            rememberMe,
+	}
+	s.storeRecentRefresh(tokenHash, record.FamilyID, user.ID, newTokenHash, res, now)
+	return res, nil
 }
 
-// Logout revokes the given refresh token.
+// Logout revokes the refresh token family for the given refresh token.
 func (s *Service) Logout(ctx context.Context, rawRefreshToken string) error {
 	if strings.TrimSpace(rawRefreshToken) == "" {
 		return nil
@@ -315,11 +403,8 @@ func (s *Service) Logout(ctx context.Context, rawRefreshToken string) error {
 	if err != nil {
 		return nil
 	}
-	err = s.repo.RevokeRefreshToken(ctx, record.ID)
-	if errors.Is(err, domain.ErrTokenReuse) {
-		return nil
-	}
-	return err
+	s.invalidateRecentRefreshFamily(record.FamilyID)
+	return s.repo.RevokeRefreshTokenFamily(ctx, record.FamilyID)
 }
 
 // GetUserByID returns user profile by ID.
@@ -390,7 +475,7 @@ func (s *Service) HandleOAuthCallback(ctx context.Context, provider, code string
 			_ = s.repo.UpdateUser(ctx, user)
 		}
 
-		return s.issueAuthSession(ctx, user)
+		return s.issueAuthSession(ctx, user, true)
 	}
 
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -431,7 +516,7 @@ func (s *Service) HandleOAuthCallback(ctx context.Context, provider, code string
 		return nil, fmt.Errorf("create oauth user: %w", err)
 	}
 
-	return s.issueAuthSession(ctx, user)
+	return s.issueAuthSession(ctx, user, true)
 }
 
 // OAuthLogin handles direct profile payload logins (e.g. for testing).
@@ -453,7 +538,7 @@ func (s *Service) OAuthLogin(ctx context.Context, provider, email, fullName, ava
 		if user.AuthProvider != provider {
 			return nil, domain.ErrEmailExistsWithOtherProvider
 		}
-		return s.issueAuthSession(ctx, user)
+		return s.issueAuthSession(ctx, user, true)
 	}
 
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -486,10 +571,116 @@ func (s *Service) OAuthLogin(ctx context.Context, provider, email, fullName, ava
 		return nil, fmt.Errorf("create oauth user: %w", err)
 	}
 
-	return s.issueAuthSession(ctx, user)
+	return s.issueAuthSession(ctx, user, true)
 }
 
-func (s *Service) issueAuthSession(ctx context.Context, user *domain.User) (*AuthResult, error) {
+func resolveRememberMe(ptr *bool) bool {
+	if ptr == nil {
+		return true
+	}
+	return *ptr
+}
+
+func (s *Service) refreshDurationForRememberMe(rememberMe bool) time.Duration {
+	if !rememberMe && s.refreshTokenExpires > sessionRefreshExpires {
+		return sessionRefreshExpires
+	}
+	return s.refreshTokenExpires
+}
+
+func (s *Service) isRememberMeRecord(record *domain.RefreshTokenRecord) bool {
+	if record == nil {
+		return true
+	}
+	if s.refreshTokenExpires <= sessionRefreshExpires {
+		return true
+	}
+	return record.ExpiresAt.Sub(record.CreatedAt) > sessionRefreshExpires
+}
+
+func cloneAuthResult(res *AuthResult) *AuthResult {
+	if res == nil {
+		return nil
+	}
+	cpy := *res
+	if res.User != nil {
+		u := *res.User
+		cpy.User = &u
+	}
+	return &cpy
+}
+
+func (s *Service) storeRecentRefresh(oldTokenHash, familyID, userID, newTokenHash string, res *AuthResult, now time.Time) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	for k, entry := range s.recentRefreshes {
+		if now.After(entry.expiresAt) {
+			delete(s.recentRefreshes, k)
+		}
+	}
+	s.recentRefreshes[oldTokenHash] = &recentRefreshEntry{
+		result:       cloneAuthResult(res),
+		familyID:     familyID,
+		userID:       userID,
+		newTokenHash: newTokenHash,
+		expiresAt:    now.Add(refreshGracePeriod),
+	}
+}
+
+func (s *Service) tryResolveRecentRefresh(ctx context.Context, oldTokenHash string, now time.Time) *AuthResult {
+	s.refreshMu.Lock()
+	entry, ok := s.recentRefreshes[oldTokenHash]
+	if !ok || !now.Before(entry.expiresAt) {
+		if ok {
+			delete(s.recentRefreshes, oldTokenHash)
+		}
+		s.refreshMu.Unlock()
+		return nil
+	}
+	newTokenHash := entry.newTokenHash
+	resCopy := cloneAuthResult(entry.result)
+	s.refreshMu.Unlock()
+
+	// Ensure the replacement token has not been revoked or logged out
+	newRecord, err := s.repo.GetRefreshTokenByHash(ctx, newTokenHash)
+	if err != nil || domain.EvaluateTokenRefresh(newRecord, now) != nil {
+		s.refreshMu.Lock()
+		delete(s.recentRefreshes, oldTokenHash)
+		s.refreshMu.Unlock()
+		return nil
+	}
+
+	return resCopy
+}
+
+func (s *Service) invalidateRecentRefreshFamily(familyID string) {
+	if familyID == "" {
+		return
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	for k, entry := range s.recentRefreshes {
+		if entry.familyID == familyID {
+			delete(s.recentRefreshes, k)
+		}
+	}
+}
+
+func (s *Service) invalidateRecentRefreshUser(userID string) {
+	if userID == "" {
+		return
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	for k, entry := range s.recentRefreshes {
+		if entry.userID == userID {
+			delete(s.recentRefreshes, k)
+		}
+	}
+}
+
+func (s *Service) issueAuthSession(ctx context.Context, user *domain.User, rememberMe bool) (*AuthResult, error) {
 	accessToken, err := s.tokenManager.GenerateAccessToken(user)
 	if err != nil {
 		return nil, fmt.Errorf("issue access token: %w", err)
@@ -501,7 +692,7 @@ func (s *Service) issueAuthSession(ctx context.Context, user *domain.User) (*Aut
 	}
 
 	now := time.Now()
-	expiresAt := now.Add(s.refreshTokenExpires)
+	expiresAt := now.Add(s.refreshDurationForRememberMe(rememberMe))
 	familyID := uuid.New().String()
 
 	tokenRecord := &domain.RefreshTokenRecord{
@@ -523,6 +714,7 @@ func (s *Service) issueAuthSession(ctx context.Context, user *domain.User) (*Aut
 		AccessToken:           accessToken,
 		RefreshToken:          rawRefreshToken,
 		RefreshTokenExpiresAt: expiresAt,
+		RememberMe:            rememberMe,
 	}, nil
 }
 

@@ -49,6 +49,14 @@ const assignableCycles = computed<CycleWithStats[]>(() =>
   (projectCycles.value || []).filter((c) => c.status !== 'completed')
 );
 
+function resolveDefaultColumnId(): string {
+  if (props.defaultColumnId && boardStore.columnsById[props.defaultColumnId]) {
+    return props.defaultColumnId;
+  }
+  const unstartedCol = columns.value.find((c) => c.category === 'unstarted');
+  return unstartedCol ? unstartedCol.id : (columns.value[0]?.id || '');
+}
+
 watch(
   () => props.isOpen,
   (open) => {
@@ -60,17 +68,16 @@ watch(
       priority.value = 'medium';
       assigneeId.value = '';
       cycleId.value = '';
-
-      // Set default column: props.defaultColumnId or first 'unstarted' or first available
-      if (props.defaultColumnId && boardStore.columnsById[props.defaultColumnId]) {
-        columnId.value = props.defaultColumnId;
-      } else {
-        const unstartedCol = columns.value.find((c) => c.category === 'unstarted');
-        columnId.value = unstartedCol ? unstartedCol.id : (columns.value[0]?.id || '');
-      }
+      columnId.value = resolveDefaultColumnId();
     }
   }
 );
+
+watch(columns, () => {
+  if (props.isOpen && !columnId.value) {
+    columnId.value = resolveDefaultColumnId();
+  }
+});
 
 function handleClose(): void {
   if (isSubmitting.value) return;
@@ -139,6 +146,9 @@ async function handleSubmit(): Promise<void> {
 
     <!-- Modal Box -->
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="New Issue"
       class="relative z-10 w-full max-w-lg rounded-2xl bg-surface-container-low border border-outline-variant/20 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[90vh]"
     >
       <!-- Header -->

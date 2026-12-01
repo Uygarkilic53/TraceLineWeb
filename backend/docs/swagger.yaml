@@ -162,6 +162,8 @@ definitions:
         type: string
       password:
         type: string
+      remember_me:
+        type: boolean
     type: object
   controllers.MessageResponse:
     properties:
@@ -225,6 +227,8 @@ definitions:
         type: string
       password:
         type: string
+      remember_me:
+        type: boolean
     type: object
   controllers.ResetPasswordRequest:
     properties:
@@ -978,7 +982,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: Clears the refresh token session cookie and revokes the active
+      description: Clears the refresh and access token cookies and revokes the active
         token in repository.
       produces:
       - application/json

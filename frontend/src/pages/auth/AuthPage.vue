@@ -140,7 +140,11 @@ async function handleSubmit(): Promise<void> {
 
   try {
     if (currentTab.value === 'login') {
-      await authStore.login({ email: trimmedEmail, password: rawPassword });
+      await authStore.login({
+        email: trimmedEmail,
+        password: rawPassword,
+        rememberMe: rememberMe.value,
+      });
       toast.success(`Welcome back, ${authStore.displayName}!`, { title: 'Signed In' });
       await router.push('/board');
     } else {
@@ -152,6 +156,7 @@ async function handleSubmit(): Promise<void> {
         email: trimmedEmail,
         password: rawPassword,
         fullName: trimmedName,
+        rememberMe: rememberMe.value,
       });
       toast.success(`Account created! Welcome, ${authStore.displayName}.`, {
         title: 'Registered Successfully',
@@ -307,7 +312,7 @@ onMounted(() => {
   if (oauthSuccess === 'true') {
     isOAuthInFlight.value = true;
     authStore
-      .refreshSession()
+      .refreshSession({ forceRefresh: true })
       .then(async (success) => {
         if (success) {
           toast.success(`Welcome back, ${authStore.displayName}!`, {

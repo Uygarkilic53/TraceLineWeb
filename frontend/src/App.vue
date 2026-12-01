@@ -35,7 +35,7 @@ async function handleStorageChange(e: StorageEvent): Promise<void> {
   const authenticated = await authStore.ensureAuthenticated();
   if (authenticated && router.currentRoute.value.meta?.guestOnly === true) {
     await router.replace('/board');
-  } else if (!authenticated && router.currentRoute.value.meta?.guestOnly !== true) {
+  } else if (!authenticated && !authStore.isAuthenticated && router.currentRoute.value.meta?.guestOnly !== true) {
     await router.replace('/auth');
   }
 }

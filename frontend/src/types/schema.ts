@@ -470,11 +470,15 @@ export interface RegisterRequest {
   password: string;
   fullName?: string;
   full_name?: string;
+  rememberMe?: boolean;
+  remember_me?: boolean;
 }
 
 export interface LoginRequest {
   email: string;
   password: string;
+  rememberMe?: boolean;
+  remember_me?: boolean;
 }
 
 export interface ForgotPasswordRequest {

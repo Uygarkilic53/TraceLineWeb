@@ -42,6 +42,11 @@ func NewTokenManager(secret string, accessExpires time.Duration) *TokenManager {
 	}
 }
 
+// AccessExpires returns the configured access token lifetime.
+func (tm *TokenManager) AccessExpires() time.Duration {
+	return tm.accessExpires
+}
+
 // GenerateAccessToken signs a new short-lived stateless JWT for a user.
 func (tm *TokenManager) GenerateAccessToken(user *domain.User) (string, error) {
 	return tm.GenerateCustomAccessToken(user, tm.accessExpires)

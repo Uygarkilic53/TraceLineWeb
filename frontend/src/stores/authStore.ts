@@ -7,10 +7,126 @@ import { defineStore } from 'pinia';
 import { authApi } from '@/api/auth';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useBoardStore } from '@/stores/boardStore';
+import { isJwtExpiringSoon, parseJwtExpiryMs, parseJwtSubject } from '@/utils/jwt';
 import type { User, LoginRequest, RegisterRequest, ResetPasswordRequest, OAuthLoginRequest } from '@/types/schema';
 
-const initAuthInFlight = new WeakMap<object, Promise<boolean>>();
-const refreshInFlight = new WeakMap<object, Promise<boolean>>();
+interface AuthStoreRuntimeState {
+  initAuthInFlight: WeakMap<object, Promise<boolean>>;
+  refreshInFlight: WeakMap<object, Promise<boolean>>;
+  proactiveRefreshTimers: WeakMap<object, ReturnType<typeof globalThis.setTimeout>>;
+  lastRefreshTransient: WeakMap<object, boolean>;
+}
+
+const AUTH_STORE_RUNTIME_KEY = '__tracelineAuthStoreRuntime__';
+
+function getAuthStoreRuntime(): AuthStoreRuntimeState {
+  const g = globalThis as typeof globalThis & {
+    [AUTH_STORE_RUNTIME_KEY]?: AuthStoreRuntimeState;
+  };
+  if (!g[AUTH_STORE_RUNTIME_KEY]) {
+    g[AUTH_STORE_RUNTIME_KEY] = {
+      initAuthInFlight: new WeakMap<object, Promise<boolean>>(),
+      refreshInFlight: new WeakMap<object, Promise<boolean>>(),
+      proactiveRefreshTimers: new WeakMap<object, ReturnType<typeof globalThis.setTimeout>>(),
+      lastRefreshTransient: new WeakMap<object, boolean>(),
+    };
+  }
+  return g[AUTH_STORE_RUNTIME_KEY];
+}
+
+const REFRESH_BUFFER_MS = 60_000;
+const MIN_PROACTIVE_DELAY_MS = 10_000;
+const TRANSIENT_RETRY_DELAY_MS = 15_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function readStoredUser(): User | null {
+  const storedUser = typeof localStorage !== 'undefined' ? localStorage.getItem('traceline_user') : null;
+  if (!storedUser) return null;
+  try {
+    return JSON.parse(storedUser) as User;
+  } catch {
+    return null;
+  }
+}
+
+function isTransientRefreshError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AuthApiError') {
+    const status = (err as { status?: unknown }).status;
+    if (typeof status === 'number') {
+      return status === 0 || status === 429 || status >= 500;
+    }
+  }
+  if (err instanceof TypeError) {
+    return /failed to fetch|fetch failed|network|load failed/i.test(err.message);
+  }
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+    return true;
+  }
+  return false;
+}
+
+async function withCrossTabRefreshLock(fn: () => Promise<boolean>): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    'locks' in navigator &&
+    navigator.locks &&
+    typeof navigator.locks.request === 'function'
+  ) {
+    return navigator.locks.request('traceline_auth_refresh', fn);
+  }
+  return fn();
+}
+
+function clearProactiveRefreshTimer(store: object): void {
+  const { proactiveRefreshTimers } = getAuthStoreRuntime();
+  const timer = proactiveRefreshTimers.get(store);
+  if (timer !== undefined) {
+    globalThis.clearTimeout(timer);
+    proactiveRefreshTimers.delete(store);
+  }
+}
+
+function scheduleProactiveRefreshDelay(
+  store: { refreshSession: () => Promise<boolean>; isAuthenticated: boolean },
+  delayMs: number
+): void {
+  const { proactiveRefreshTimers, lastRefreshTransient } = getAuthStoreRuntime();
+  clearProactiveRefreshTimer(store);
+  const timer = globalThis.setTimeout(async () => {
+    proactiveRefreshTimers.delete(store);
+    if (!store.isAuthenticated) {
+      return;
+    }
+    const ok = await store.refreshSession();
+    if (!ok && store.isAuthenticated && lastRefreshTransient.get(store) && !proactiveRefreshTimers.has(store)) {
+      scheduleProactiveRefreshDelay(store, TRANSIENT_RETRY_DELAY_MS);
+    }
+  }, delayMs);
+  proactiveRefreshTimers.set(store, timer);
+}
+
+function scheduleProactiveRefresh(
+  store: { refreshSession: () => Promise<boolean>; isAuthenticated: boolean },
+  accessToken: string
+): void {
+  clearProactiveRefreshTimer(store);
+  const expMs = parseJwtExpiryMs(accessToken);
+  if (expMs === null) {
+    return;
+  }
+  const remainingMs = expMs - Date.now();
+  if (remainingMs <= 0) {
+    return;
+  }
+  const delayMs =
+    remainingMs <= REFRESH_BUFFER_MS
+      ? Math.max(1_000, remainingMs - 5_000)
+      : Math.min(
+          MAX_TIMEOUT_MS,
+          Math.max(MIN_PROACTIVE_DELAY_MS, remainingMs - REFRESH_BUFFER_MS)
+        );
+  scheduleProactiveRefreshDelay(store, delayMs);
+}
 
 function resetTenantStores(): void {
   try {
@@ -100,18 +216,27 @@ export const useAuthStore = defineStore('auth', {
         this.clearSession();
         return;
       }
+      if (this.user && this.user.id !== user.id) {
+        resetTenantStores();
+      }
+      const runtime = getAuthStoreRuntime();
+      runtime.lastRefreshTransient.set(this, false);
       this.accessToken = accessToken;
       this.user = user;
       this.errorMessage = null;
       this.isSessionVerified = true;
       this.hasAttemptedInit = true;
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('traceline_access_token', accessToken);
         localStorage.setItem('traceline_user', JSON.stringify(user));
+        localStorage.setItem('traceline_access_token', accessToken);
       }
+      scheduleProactiveRefresh(this, accessToken);
     },
 
     clearSession(): void {
+      const runtime = getAuthStoreRuntime();
+      runtime.lastRefreshTransient.set(this, false);
+      clearProactiveRefreshTimer(this);
       this.user = null;
       this.accessToken = null;
       this.errorMessage = null;
@@ -134,31 +259,62 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
-    async refreshSession(): Promise<boolean> {
-      const existing = refreshInFlight.get(this);
+    async refreshSession(options?: { forceRefresh?: boolean }): Promise<boolean> {
+      const runtime = getAuthStoreRuntime();
+      const existing = runtime.refreshInFlight.get(this);
       if (existing) {
         return existing;
       }
 
+      runtime.lastRefreshTransient.set(this, false);
+      const tokenBeforeRefresh =
+        this.accessToken ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem('traceline_access_token') : null);
+
       const promise = (async () => {
         try {
-          const res = await authApi.refreshToken();
-          const token = res.accessToken || res.access_token || '';
-          if (!token || !res.user) {
-            this.clearSession();
+          return await withCrossTabRefreshLock(async () => {
+            if (!options?.forceRefresh) {
+              const latestStoredToken =
+                typeof localStorage !== 'undefined' ? localStorage.getItem('traceline_access_token') : null;
+              const adoptedFromOtherTab =
+                !!latestStoredToken &&
+                latestStoredToken !== tokenBeforeRefresh &&
+                !isJwtExpiringSoon(latestStoredToken, 10_000);
+              if (adoptedFromOtherTab) {
+                const latestStoredUser = readStoredUser();
+                if (latestStoredUser) {
+                  this.setSession(latestStoredToken, latestStoredUser);
+                  return true;
+                }
+              }
+            }
+
+            const res = await authApi.refreshToken();
+            const token = res.accessToken || res.access_token || '';
+            if (!token || !res.user) {
+              this.clearSession();
+              return false;
+            }
+            this.setSession(token, res.user);
+            return true;
+          });
+        } catch (err: unknown) {
+          if (isTransientRefreshError(err)) {
+            runtime.lastRefreshTransient.set(this, true);
+            if (this.isAuthenticated) {
+              scheduleProactiveRefreshDelay(this, TRANSIENT_RETRY_DELAY_MS);
+            }
             return false;
           }
-          this.setSession(token, res.user);
-          return true;
-        } catch {
           this.clearSession();
           return false;
         } finally {
-          refreshInFlight.delete(this);
+          runtime.refreshInFlight.delete(this);
         }
       })();
 
-      refreshInFlight.set(this, promise);
+      runtime.refreshInFlight.set(this, promise);
       return promise;
     },
 
@@ -174,14 +330,44 @@ export const useAuthStore = defineStore('auth', {
       }
 
       if (storedToken && storedToken !== this.accessToken) {
-        this.accessToken = storedToken;
-        this.user = null;
-        this.isSessionVerified = false;
-        this.hasAttemptedInit = false;
-        resetTenantStores();
+        const tokenSubject = parseJwtSubject(storedToken);
+        const isSameUser =
+          !!this.user &&
+          tokenSubject !== null &&
+          tokenSubject === this.user.id;
+
+        if (isSameUser && this.user) {
+          this.accessToken = storedToken;
+          const storedUser = readStoredUser();
+          if (storedUser && storedUser.id === this.user.id) {
+            this.user = storedUser;
+          }
+          if (this.isSessionVerified && !isJwtExpiringSoon(storedToken, 5_000)) {
+            scheduleProactiveRefresh(this, storedToken);
+            return true;
+          }
+          this.isSessionVerified = false;
+          this.hasAttemptedInit = false;
+        } else {
+          const hadSession = this.isSessionVerified || this.user !== null;
+          const storedUser = readStoredUser();
+          this.accessToken = storedToken;
+          this.user =
+            tokenSubject !== null && storedUser && storedUser.id === tokenSubject
+              ? storedUser
+              : null;
+          this.isSessionVerified = false;
+          this.hasAttemptedInit = false;
+          if (hadSession) {
+            resetTenantStores();
+          }
+        }
       }
 
       if (this.isSessionVerified && !!this.accessToken) {
+        if (isJwtExpiringSoon(this.accessToken, 5_000)) {
+          return this.refreshSession();
+        }
         return true;
       }
 
@@ -193,15 +379,17 @@ export const useAuthStore = defineStore('auth', {
     },
 
     async initAuth(): Promise<boolean> {
-      const existing = initAuthInFlight.get(this);
+      const runtime = getAuthStoreRuntime();
+      const existing = runtime.initAuthInFlight.get(this);
       if (existing) {
         return existing;
       }
 
       const promise = (async () => {
         this.isLoading = true;
+        let transientFailure = false;
         try {
-          if (this.accessToken) {
+          if (this.accessToken && !isJwtExpiringSoon(this.accessToken, 5_000)) {
             try {
               const { user } = await authApi.getMe(this.accessToken);
               this.user = user;
@@ -210,21 +398,28 @@ export const useAuthStore = defineStore('auth', {
               if (typeof localStorage !== 'undefined') {
                 localStorage.setItem('traceline_user', JSON.stringify(user));
               }
+              scheduleProactiveRefresh(this, this.accessToken);
               return true;
             } catch {
               // Access token expired or invalid, attempt refresh token rotation below
             }
           }
 
-          return await this.refreshSession();
+          const refreshed = await this.refreshSession();
+          if (!refreshed && runtime.lastRefreshTransient.get(this)) {
+            transientFailure = true;
+          }
+          return refreshed;
         } finally {
-          this.hasAttemptedInit = true;
+          if (!transientFailure) {
+            this.hasAttemptedInit = true;
+          }
           this.isLoading = false;
-          initAuthInFlight.delete(this);
+          runtime.initAuthInFlight.delete(this);
         }
       })();
 
-      initAuthInFlight.set(this, promise);
+      runtime.initAuthInFlight.set(this, promise);
       return promise;
     },
 

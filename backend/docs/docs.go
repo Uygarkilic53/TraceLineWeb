@@ -199,7 +199,7 @@ const docTemplate = `{
         },
         "/api/v1/auth/logout": {
             "post": {
-                "description": "Clears the refresh token session cookie and revokes the active token in repository.",
+                "description": "Clears the refresh and access token cookies and revokes the active token in repository.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3115,6 +3115,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string"
+                },
+                "remember_me": {
+                    "type": "boolean"
                 }
             }
         },
@@ -3211,6 +3214,9 @@ const docTemplate = `{
                 },
                 "password": {
                     "type": "string"
+                },
+                "remember_me": {
+                    "type": "boolean"
                 }
             }
         },

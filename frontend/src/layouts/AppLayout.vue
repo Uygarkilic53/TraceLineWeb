@@ -57,7 +57,6 @@ const workspaceStore = useWorkspaceStore();
 const boardStore = useBoardStore();
 const cookieConsentStore = useCookieConsentStore();
 const toast = useToast();
-const commandPalette = useCommandPalette({ registerGlobalShortcuts: true, queryClient });
 
 const isMobileSidebarOpen = ref(false);
 const isMobileFilterOpen = ref(false);
@@ -68,6 +67,23 @@ const isCreateWorkspaceModalOpen = ref(false);
 const isCreateProjectModalOpen = ref(false);
 const isCreateIssueModalOpen = ref(false);
 const isMembersModalOpen = ref(false);
+
+const commandPalette = useCommandPalette({
+  registerGlobalShortcuts: true,
+  queryClient,
+  router,
+  onCreateIssue: () => {
+    isCreateIssueModalOpen.value = true;
+  },
+  onCreateProject: () => {
+    isCreateProjectModalOpen.value = true;
+  },
+  hasOpenOverlay: () =>
+    isCreateWorkspaceModalOpen.value ||
+    isCreateProjectModalOpen.value ||
+    isCreateIssueModalOpen.value ||
+    isMembersModalOpen.value,
+});
 
 const processingInvitationId = ref<string | null>(null);
 const processingAction = ref<'accept' | 'decline' | null>(null);
@@ -326,7 +342,7 @@ function handleClickOutside(e: MouseEvent): void {
 }
 
 async function runSilentSync(): Promise<void> {
-  if (isSyncInFlight) return;
+  if (isSyncInFlight || !authStore.isAuthenticated) return;
   isSyncInFlight = true;
   try {
     const tasks: Promise<unknown>[] = [

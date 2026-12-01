@@ -67,21 +67,26 @@ func CORS(frontendURL string) echo.MiddlewareFunc {
 	}
 }
 
-// AuthMiddleware verifies the JWT access token in the Authorization: Bearer header.
+// AuthMiddleware verifies the JWT access token in the Authorization: Bearer header
+// or falls back to the HttpOnly access_token cookie when no Authorization header is provided.
 func AuthMiddleware(validator TokenValidator) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
+			var tokenStr string
 			authHeader := c.Request().Header.Get("Authorization")
-			if authHeader == "" {
+			if authHeader != "" {
+				parts := strings.SplitN(authHeader, " ", 2)
+				if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
+					return ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid authorization header format", nil)
+				}
+				tokenStr = parts[1]
+			} else if cookie, err := c.Cookie("access_token"); err == nil && cookie.Value != "" {
+				tokenStr = cookie.Value
+			} else {
 				return ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "Missing authorization header", nil)
 			}
 
-			parts := strings.SplitN(authHeader, " ", 2)
-			if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
-				return ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid authorization header format", nil)
-			}
-
-			userID, err := validator.ValidateTokenUserID(parts[1])
+			userID, err := validator.ValidateTokenUserID(tokenStr)
 			if err != nil {
 				return ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid or expired access token", nil)
 			}

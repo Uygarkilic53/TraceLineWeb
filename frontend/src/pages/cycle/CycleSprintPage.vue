@@ -662,7 +662,12 @@ function statusBadgeClass(status: CycleStatus): string {
 
     <!-- Create / Edit Cycle Modal -->
     <div v-if="isModalOpen" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div class="bg-surface-container-low border border-outline-variant/30 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        :aria-label="editingCycle ? 'Edit Cycle' : 'Create Sprint Cycle'"
+        class="bg-surface-container-low border border-outline-variant/30 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4"
+      >
         <div class="flex items-start justify-between">
           <div>
             <h3 class="text-sm font-semibold text-on-surface">

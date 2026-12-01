@@ -136,9 +136,9 @@ export const router = createRouter({
 });
 
 setAuthHandlers({
-  refreshSession: async () => {
+  refreshSession: async (options?: { forceRefresh?: boolean }) => {
     try {
-      return await useAuthStore().refreshSession();
+      return await useAuthStore().refreshSession(options);
     } catch {
       return false;
     }
@@ -180,8 +180,8 @@ router.beforeEach(async (to) => {
   const isGuestOnly = to.meta?.guestOnly === true;
   const requiresAuth = to.meta?.requiresAuth !== false && !isGuestOnly;
 
-  // Protect all application routes from unauthorized users
-  if (requiresAuth && !isAuthenticated) {
+  // Protect all application routes from unauthorized users; preserve route on transient verification failure
+  if (requiresAuth && !isAuthenticated && !authStore?.isAuthenticated) {
     return { path: '/auth' };
   }
 
@@ -214,6 +214,35 @@ router.beforeEach(async (to) => {
       }
     } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 401) {
+        if (authStore?.isAuthenticated) {
+          const refreshed = await authStore.refreshSession();
+          if (refreshed) {
+            try {
+              const workspaceStore = useWorkspaceStore();
+              await workspaceStore.fetchWorkspaces();
+              if (
+                workspaceStore.workspaces.length === 0 &&
+                !workspaceStore.onboardingSkipped &&
+                to.path !== '/onboarding'
+              ) {
+                return { path: '/onboarding' };
+              }
+              if (workspaceStore.workspaces.length > 0 && to.path === '/onboarding') {
+                const targetSlug = workspaceStore.activeSlug || workspaceStore.workspaces[0].slug;
+                return { path: `/w/${targetSlug}` };
+              }
+              return true;
+            } catch {
+              // Continue navigation on non-auth retry error
+              return true;
+            }
+          }
+          if (authStore.isAuthenticated) {
+            // Transient refresh failure (e.g. backend restarting); keep session intact
+            return true;
+          }
+          return { path: '/auth' };
+        }
         authStore?.clearSession();
         return { path: '/auth' };
       }

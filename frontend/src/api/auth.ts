@@ -55,6 +55,7 @@ export class AuthApiClient {
       email: req.email,
       password: req.password,
       full_name: req.fullName || req.full_name || '',
+      remember_me: req.rememberMe ?? req.remember_me ?? true,
     };
     const res = await this.post<AuthResponse>('/register', payload);
     return {
@@ -69,7 +70,12 @@ export class AuthApiClient {
   }
 
   public async login(req: LoginRequest): Promise<AuthResponse> {
-    const res = await this.post<AuthResponse>('/login', req);
+    const payload = {
+      email: req.email,
+      password: req.password,
+      remember_me: req.rememberMe ?? req.remember_me ?? true,
+    };
+    const res = await this.post<AuthResponse>('/login', payload);
     return {
       accessToken: res.accessToken || res.access_token || '',
       access_token: res.access_token || res.accessToken || '',

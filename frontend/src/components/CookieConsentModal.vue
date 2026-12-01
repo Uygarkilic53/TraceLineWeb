@@ -204,7 +204,8 @@ onUnmounted(() => {
               <div>
                 <p class="font-semibold text-on-surface mb-1">Strictly Necessary Cookies &amp; Storage</p>
                 <ul class="space-y-1 font-mono text-[10px]">
-                  <li><span class="text-on-surface">refresh_token</span> — HttpOnly cookie (14d), session rotation</li>
+                  <li><span class="text-on-surface">refresh_token</span> — HttpOnly cookie (14d or session), session rotation</li>
+                  <li><span class="text-on-surface">access_token</span> — HttpOnly cookie (15m), API session authentication</li>
                   <li><span class="text-on-surface">oauth_state</span> — HttpOnly cookie (10m), OAuth CSRF validation</li>
                   <li><span class="text-on-surface">traceline_access_token</span> — localStorage, API Bearer token</li>
                   <li><span class="text-on-surface">traceline_user</span> — localStorage, cached signed-in user profile</li>
