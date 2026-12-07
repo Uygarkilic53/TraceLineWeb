@@ -13,7 +13,10 @@ import { useAuthStore } from '@/stores/authStore';
 import { useBoardStore } from '@/stores/boardStore';
 import type {
   ConnectionStatus,
+  IssueArchivedEventData,
+  IssueDeletedEventData,
   IssueMovedEventData,
+  IssueRestoredEventData,
   IssueUpdatedEventData,
   WebSocketEventEnvelope,
 } from '@/types/schema';
@@ -54,6 +57,18 @@ function extractRemoteIssueId(envelope: WebSocketEventEnvelope): string | null {
   if (envelope.event === 'ISSUE_MOVED') {
     const data = envelope.data as IssueMovedEventData | undefined;
     return data?.issue?.id ?? data?.issue_id ?? data?.issueId ?? null;
+  }
+  if (envelope.event === 'ISSUE_ARCHIVED') {
+    const data = envelope.data as IssueArchivedEventData | undefined;
+    return data?.issue_id ?? data?.issueId ?? data?.issue?.id ?? null;
+  }
+  if (envelope.event === 'ISSUE_RESTORED') {
+    const data = envelope.data as IssueRestoredEventData | undefined;
+    return data?.issue?.id ?? data?.issue_id ?? data?.issueId ?? null;
+  }
+  if (envelope.event === 'ISSUE_DELETED') {
+    const data = envelope.data as IssueDeletedEventData | undefined;
+    return data?.issue_id ?? data?.issueId ?? null;
   }
   return null;
 }

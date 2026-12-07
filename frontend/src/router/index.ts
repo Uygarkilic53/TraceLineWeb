@@ -17,6 +17,7 @@ import CycleSprintPage from '@/pages/cycle/CycleSprintPage.vue';
 import TelemetryPage from '@/pages/telemetry/TelemetryPage.vue';
 import UserProfilePage from '@/pages/profile/UserProfilePage.vue';
 import LandingPage from '@/pages/landing/LandingPage.vue';
+import NotFoundPage from '@/pages/error/NotFoundPage.vue';
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -117,16 +118,21 @@ export const routes: RouteRecordRaw[] = [
     component: UserProfilePage,
     meta: { requiresAuth: true, title: 'Traceline — User Profile' },
   },
-  {
-    path: '/test/spinner',
-    name: 'LoadingSpinnerTest',
-    component: () => import('@/components/LoadingSpinner.test.vue'),
-    meta: { requiresAuth: true, title: 'Traceline — LoadingSpinner Showcase & Test' },
-  },
+  ...(import.meta.env.DEV
+    ? [
+        {
+          path: '/test/spinner',
+          name: 'LoadingSpinnerTest',
+          component: () => import('@/components/LoadingSpinner.test.vue'),
+          meta: { requiresAuth: true, title: 'Traceline — LoadingSpinner Showcase & Test' },
+        },
+      ]
+    : []),
   {
     path: '/:pathMatch(.*)*',
     name: 'NotFound',
-    redirect: '/board',
+    component: NotFoundPage,
+    meta: { requiresAuth: false, title: 'Traceline — Page Not Found' },
   },
 ];
 
@@ -150,7 +156,7 @@ setAuthHandlers({
       // Auth store accessed before Pinia was active
     }
     const currentRoute = router.currentRoute.value;
-    if (currentRoute.meta?.guestOnly !== true) {
+    if (currentRoute.meta?.requiresAuth !== false) {
       router.replace('/auth');
     }
   },

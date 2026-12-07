@@ -23,11 +23,12 @@ type Config struct {
 	AllowedOrigins      []string
 
 	// Maildog Sandbox SMTP Settings
-	MaildogHost     string
-	MaildogPort     int
-	MaildogUsername string
-	MaildogPassword string
-	MaildogFrom     string
+	MaildogHost       string
+	MaildogPort       int
+	MaildogUsername   string
+	MaildogPassword   string
+	MaildogFrom       string
+	ContactAdminEmail string
 
 	// OAuth SSO Settings (Google & GitHub)
 	GoogleClientID       string
@@ -107,6 +108,7 @@ func Load() (*Config, error) {
 	maildogUsername := getEnv("MAILDOG_USERNAME", getEnv("maildogusername", ""))
 	maildogPassword := getEnv("MAILDOG_PASSWORD", getEnv("maildogpassword", ""))
 	maildogFrom := getEnv("MAILDOG_FROM", "no-reply@traceline.app")
+	contactAdminEmail := normalizeContactAdminEmail(getEnv("CONTACT_ADMIN_EMAIL", getEnv("contact_admin_email", "")))
 
 	googleClientID := getEnv("GOOGLE_CLIENT_ID", getEnv("google_client_id", ""))
 	googleClientSecret := getEnv("GOOGLE_CLIENT_SECRET", getEnv("google_client_secret", ""))
@@ -154,6 +156,7 @@ func Load() (*Config, error) {
 		MaildogUsername:      maildogUsername,
 		MaildogPassword:      maildogPassword,
 		MaildogFrom:          maildogFrom,
+		ContactAdminEmail:    contactAdminEmail,
 		GoogleClientID:       googleClientID,
 		GoogleClientSecret:   googleClientSecret,
 		GitHubClientID:       githubClientID,
@@ -211,6 +214,17 @@ func parseAllowedOrigins(raw, frontendURL string) []string {
 		origins = append(origins, origin)
 	}
 	return origins
+}
+
+func normalizeContactAdminEmail(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return "admin@mail.maildog.io"
+	}
+	if !strings.Contains(val, "@") {
+		return "admin@" + strings.TrimLeft(val, "@")
+	}
+	return val
 }
 
 func getEnv(key, fallback string) string {

@@ -31,6 +31,9 @@ vi.mock('@/api/workspace', () => ({
   addWorkspaceMember: vi.fn(),
   updateWorkspaceMemberRole: vi.fn(),
   removeWorkspaceMember: vi.fn(),
+  updateWorkspace: vi.fn(),
+  leaveWorkspace: vi.fn(),
+  deleteWorkspace: vi.fn(),
 }));
 
 describe('Onboarding skip flow', () => {

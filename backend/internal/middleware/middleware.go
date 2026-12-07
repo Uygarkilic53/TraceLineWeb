@@ -242,6 +242,12 @@ func MapDomainError(err error) (int, string, string) {
 		return http.StatusUnprocessableEntity, "INVALID_CYCLE_TRANSITION", err.Error()
 	case errors.Is(err, domain.ErrCompletedCycleAssignment):
 		return http.StatusUnprocessableEntity, "COMPLETED_CYCLE_ASSIGNMENT", err.Error()
+	case errors.Is(err, domain.ErrLabelNameInUse):
+		return http.StatusConflict, "LABEL_NAME_IN_USE", err.Error()
+	case errors.Is(err, domain.ErrSoleWorkspaceOwner):
+		return http.StatusConflict, "SOLE_WORKSPACE_OWNER", err.Error()
+	case errors.Is(err, domain.ErrColumnNotEmpty):
+		return http.StatusUnprocessableEntity, "COLUMN_NOT_EMPTY", err.Error()
 	default:
 		return http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred"
 	}

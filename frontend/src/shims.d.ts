@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 /**
  * Ambient type definitions for Vue 3 Single File Components (.vue).
  */

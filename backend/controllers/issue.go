@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/labstack/echo/v4"
 	"traceline/internal/domain"
@@ -23,22 +24,28 @@ func NewIssueController(service *issue.Service) *IssueController {
 
 // CreateIssueRequest represents payload for creating a task card.
 type CreateIssueRequest struct {
-	Title            string  `json:"title" example:"Implement authentication flow"`
-	Description      *string `json:"description,omitempty" example:"Detailed breakdown of JWT refresh tokens"`
-	ColumnID         string  `json:"column_id" example:"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"`
-	CycleID          *string `json:"cycle_id,omitempty" example:"c2eebc99-9c0b-4ef8-bb6d-6bb9bd380a33"`
-	Priority         string  `json:"priority,omitempty" example:"high" enums:"urgent,high,medium,low,none"`
-	AssigneeID       *string `json:"assignee_id,omitempty" example:"b1eebc99-9c0b-4ef8-bb6d-6bb9bd380a22"`
-	ClientMutationID *string `json:"client_mutation_id,omitempty" example:"mut-123"`
+	Title            string   `json:"title" example:"Implement authentication flow"`
+	Description      *string  `json:"description,omitempty" example:"Detailed breakdown of JWT refresh tokens"`
+	ColumnID         string   `json:"column_id" example:"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"`
+	CycleID          *string  `json:"cycle_id,omitempty" example:"c2eebc99-9c0b-4ef8-bb6d-6bb9bd380a33"`
+	Priority         string   `json:"priority,omitempty" example:"high" enums:"urgent,high,medium,low,none"`
+	AssigneeID       *string  `json:"assignee_id,omitempty" example:"b1eebc99-9c0b-4ef8-bb6d-6bb9bd380a22"`
+	DueDate          *string  `json:"due_date,omitempty" example:"2026-12-31"`
+	EstimatePoints   *int     `json:"estimate_points,omitempty" example:"5"`
+	LabelIDs         []string `json:"label_ids,omitempty"`
+	ClientMutationID *string  `json:"client_mutation_id,omitempty" example:"mut-123"`
 }
 
 func (r *CreateIssueRequest) UnmarshalJSON(data []byte) error {
 	type Alias CreateIssueRequest
 	aux := &struct {
-		ColumnIDCamel         string  `json:"columnId"`
-		CycleIDCamel          *string `json:"cycleId"`
-		AssigneeIDCamel       *string `json:"assigneeId"`
-		ClientMutationIDCamel *string `json:"clientMutationId"`
+		ColumnIDCamel         string   `json:"columnId"`
+		CycleIDCamel          *string  `json:"cycleId"`
+		AssigneeIDCamel       *string  `json:"assigneeId"`
+		DueDateCamel          *string  `json:"dueDate"`
+		EstimatePointsCamel   *int     `json:"estimatePoints"`
+		LabelIDsCamel         []string `json:"labelIds"`
+		ClientMutationIDCamel *string  `json:"clientMutationId"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -54,6 +61,15 @@ func (r *CreateIssueRequest) UnmarshalJSON(data []byte) error {
 	}
 	if r.AssigneeID == nil && aux.AssigneeIDCamel != nil {
 		r.AssigneeID = aux.AssigneeIDCamel
+	}
+	if r.DueDate == nil && aux.DueDateCamel != nil {
+		r.DueDate = aux.DueDateCamel
+	}
+	if r.EstimatePoints == nil && aux.EstimatePointsCamel != nil {
+		r.EstimatePoints = aux.EstimatePointsCamel
+	}
+	if len(r.LabelIDs) == 0 && len(aux.LabelIDsCamel) > 0 {
+		r.LabelIDs = aux.LabelIDsCamel
 	}
 	if r.ClientMutationID == nil && aux.ClientMutationIDCamel != nil {
 		r.ClientMutationID = aux.ClientMutationIDCamel
@@ -95,6 +111,9 @@ func (ctrl *IssueController) CreateIssue(c echo.Context) error {
 		CycleID:          req.CycleID,
 		Priority:         req.Priority,
 		AssigneeID:       req.AssigneeID,
+		DueDate:          req.DueDate,
+		EstimatePoints:   req.EstimatePoints,
+		LabelIDs:         req.LabelIDs,
 		ClientMutationID: req.ClientMutationID,
 	})
 	if err != nil {
@@ -168,17 +187,23 @@ func (r *MoveIssueRequest) UnmarshalJSON(data []byte) error {
 
 // UpdateIssueRequest represents the partial update payload for an issue.
 type UpdateIssueRequest struct {
-	Title            *string `json:"title,omitempty" example:"Updated authentication flow"`
-	Description      *string `json:"description,omitempty" example:"Updated JWT refresh breakdown"`
-	Priority         *string `json:"priority,omitempty" example:"high" enums:"urgent,high,medium,low,none"`
-	AssigneeID       *string `json:"assignee_id,omitempty" example:"b1eebc99-9c0b-4ef8-bb6d-6bb9bd380a22"`
-	CycleID          *string `json:"cycle_id,omitempty" example:"c2eebc99-9c0b-4ef8-bb6d-6bb9bd380a33"`
-	ColumnID         *string `json:"column_id,omitempty" example:"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"`
-	Version          int     `json:"version" example:"1"`
-	ClientMutationID *string `json:"client_mutation_id,omitempty" example:"mut-123"`
-	SetDescription   bool    `json:"-"`
-	SetAssigneeID    bool    `json:"-"`
-	SetCycleID       bool    `json:"-"`
+	Title             *string  `json:"title,omitempty" example:"Updated authentication flow"`
+	Description       *string  `json:"description,omitempty" example:"Updated JWT refresh breakdown"`
+	Priority          *string  `json:"priority,omitempty" example:"high" enums:"urgent,high,medium,low,none"`
+	AssigneeID        *string  `json:"assignee_id,omitempty" example:"b1eebc99-9c0b-4ef8-bb6d-6bb9bd380a22"`
+	CycleID           *string  `json:"cycle_id,omitempty" example:"c2eebc99-9c0b-4ef8-bb6d-6bb9bd380a33"`
+	ColumnID          *string  `json:"column_id,omitempty" example:"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"`
+	DueDate           *string  `json:"due_date,omitempty" example:"2026-12-31"`
+	EstimatePoints    *int     `json:"estimate_points,omitempty" example:"5"`
+	LabelIDs          []string `json:"label_ids,omitempty"`
+	Version           int      `json:"version" example:"1"`
+	ClientMutationID  *string  `json:"client_mutation_id,omitempty" example:"mut-123"`
+	SetDescription    bool     `json:"-"`
+	SetAssigneeID     bool     `json:"-"`
+	SetCycleID        bool     `json:"-"`
+	SetDueDate        bool     `json:"-"`
+	SetEstimatePoints bool     `json:"-"`
+	SetLabelIDs       bool     `json:"-"`
 }
 
 func (r *UpdateIssueRequest) UnmarshalJSON(data []byte) error {
@@ -199,13 +224,31 @@ func (r *UpdateIssueRequest) UnmarshalJSON(data []byte) error {
 	} else if _, ok := raw["cycleId"]; ok {
 		r.SetCycleID = true
 	}
+	if _, ok := raw["due_date"]; ok {
+		r.SetDueDate = true
+	} else if _, ok := raw["dueDate"]; ok {
+		r.SetDueDate = true
+	}
+	if _, ok := raw["estimate_points"]; ok {
+		r.SetEstimatePoints = true
+	} else if _, ok := raw["estimatePoints"]; ok {
+		r.SetEstimatePoints = true
+	}
+	if _, ok := raw["label_ids"]; ok {
+		r.SetLabelIDs = true
+	} else if _, ok := raw["labelIds"]; ok {
+		r.SetLabelIDs = true
+	}
 
 	type Alias UpdateIssueRequest
 	aux := &struct {
-		AssigneeIDCamel       *string `json:"assigneeId"`
-		CycleIDCamel          *string `json:"cycleId"`
-		ColumnIDCamel         *string `json:"columnId"`
-		ClientMutationIDCamel *string `json:"clientMutationId"`
+		AssigneeIDCamel       *string  `json:"assigneeId"`
+		CycleIDCamel          *string  `json:"cycleId"`
+		ColumnIDCamel         *string  `json:"columnId"`
+		DueDateCamel          *string  `json:"dueDate"`
+		EstimatePointsCamel   *int     `json:"estimatePoints"`
+		LabelIDsCamel         []string `json:"labelIds"`
+		ClientMutationIDCamel *string  `json:"clientMutationId"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -221,6 +264,15 @@ func (r *UpdateIssueRequest) UnmarshalJSON(data []byte) error {
 	}
 	if r.ColumnID == nil && aux.ColumnIDCamel != nil {
 		r.ColumnID = aux.ColumnIDCamel
+	}
+	if r.DueDate == nil && aux.DueDateCamel != nil {
+		r.DueDate = aux.DueDateCamel
+	}
+	if r.EstimatePoints == nil && aux.EstimatePointsCamel != nil {
+		r.EstimatePoints = aux.EstimatePointsCamel
+	}
+	if len(r.LabelIDs) == 0 && len(aux.LabelIDsCamel) > 0 {
+		r.LabelIDs = aux.LabelIDsCamel
 	}
 	if r.ClientMutationID == nil && aux.ClientMutationIDCamel != nil {
 		r.ClientMutationID = aux.ClientMutationIDCamel
@@ -303,17 +355,23 @@ func (ctrl *IssueController) UpdateIssue(c echo.Context) error {
 	}
 
 	updated, err := ctrl.service.UpdateIssue(c.Request().Context(), workspaceID, actorUserID, issueID, issue.UpdateIssueInput{
-		Title:            req.Title,
-		SetDescription:   req.SetDescription,
-		Description:      req.Description,
-		Priority:         req.Priority,
-		SetAssigneeID:    req.SetAssigneeID,
-		AssigneeID:       req.AssigneeID,
-		SetCycleID:       req.SetCycleID,
-		CycleID:          req.CycleID,
-		ColumnID:         req.ColumnID,
-		Version:          req.Version,
-		ClientMutationID: req.ClientMutationID,
+		Title:             req.Title,
+		SetDescription:    req.SetDescription,
+		Description:       req.Description,
+		Priority:          req.Priority,
+		SetAssigneeID:     req.SetAssigneeID,
+		AssigneeID:        req.AssigneeID,
+		SetCycleID:        req.SetCycleID,
+		CycleID:           req.CycleID,
+		ColumnID:          req.ColumnID,
+		SetDueDate:        req.SetDueDate,
+		DueDate:           req.DueDate,
+		SetEstimatePoints: req.SetEstimatePoints,
+		EstimatePoints:    req.EstimatePoints,
+		SetLabelIDs:       req.SetLabelIDs,
+		LabelIDs:          req.LabelIDs,
+		Version:           req.Version,
+		ClientMutationID:  req.ClientMutationID,
 	})
 	if err != nil {
 		return handleIssueMutationError(c, err)
@@ -465,4 +523,225 @@ func (ctrl *IssueController) DeleteComment(c echo.Context) error {
 		return middleware.ErrorResponse(c, status, code, msg, nil)
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+// ArchiveIssueRequest represents payload for archiving an issue.
+type ArchiveIssueRequest struct {
+	Version          int     `json:"version" example:"1"`
+	ClientMutationID *string `json:"client_mutation_id,omitempty"`
+}
+
+func (r *ArchiveIssueRequest) UnmarshalJSON(data []byte) error {
+	type Alias ArchiveIssueRequest
+	aux := &struct {
+		ClientMutationIDCamel *string `json:"clientMutationId"`
+		*Alias
+	}{Alias: (*Alias)(r)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if r.ClientMutationID == nil && aux.ClientMutationIDCamel != nil {
+		r.ClientMutationID = aux.ClientMutationIDCamel
+	}
+	return nil
+}
+
+// RestoreIssueRequest represents payload for restoring an archived issue.
+type RestoreIssueRequest struct {
+	Version          int     `json:"version" example:"2"`
+	ColumnID         *string `json:"column_id,omitempty"`
+	ClientMutationID *string `json:"client_mutation_id,omitempty"`
+}
+
+func (r *RestoreIssueRequest) UnmarshalJSON(data []byte) error {
+	type Alias RestoreIssueRequest
+	aux := &struct {
+		ColumnIDCamel         *string `json:"columnId"`
+		ClientMutationIDCamel *string `json:"clientMutationId"`
+		*Alias
+	}{Alias: (*Alias)(r)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if r.ColumnID == nil && aux.ColumnIDCamel != nil {
+		r.ColumnID = aux.ColumnIDCamel
+	}
+	if r.ClientMutationID == nil && aux.ClientMutationIDCamel != nil {
+		r.ClientMutationID = aux.ClientMutationIDCamel
+	}
+	return nil
+}
+
+// DeleteIssueResponse represents response after permanently deleting an issue.
+type DeleteIssueResponse struct {
+	Message string `json:"message"`
+	IssueID string `json:"issue_id"`
+}
+
+// ListArchivedIssues godoc
+// @Summary List archived issues for a project
+// @Description Returns soft-archived issues in the specified project ordered by archived_at descending.
+// @Tags issues
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Param projectId path string true "Project UUID"
+// @Param q query string false "Search query matching title or key"
+// @Param limit query int false "Max results (default 50)"
+// @Param offset query int false "Pagination offset"
+// @Success 200 {array} domain.IssueDetail
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 403 {object} middleware.ErrorEnvelope "Forbidden"
+// @Failure 404 {object} middleware.ErrorEnvelope "Project or workspace not found"
+// @Router /api/v1/workspaces/{slug}/projects/{projectId}/issues/archived [get]
+func (ctrl *IssueController) ListArchivedIssues(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	projectID := c.Param("projectId")
+	q := c.QueryParam("q")
+	limit := 50
+	if raw := c.QueryParam("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	offset := 0
+	if raw := c.QueryParam("offset"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+			offset = parsed
+		}
+	}
+
+	items, err := ctrl.service.ListArchivedIssues(c.Request().Context(), workspaceID, projectID, q, limit, offset)
+	if err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+	return c.JSON(http.StatusOK, items)
+}
+
+// ArchiveIssue godoc
+// @Summary Soft-archive an issue
+// @Description Archives an issue with OCC version check, logs ISSUE_ARCHIVED, and broadcasts ISSUE_ARCHIVED over WebSockets. Restricted to owner, admin, and member roles.
+// @Tags issues
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Param issueId path string true "Issue UUID"
+// @Param request body ArchiveIssueRequest true "Archive Issue Payload"
+// @Success 200 {object} domain.IssueDetail
+// @Failure 400 {object} middleware.ErrorEnvelope "Invalid input"
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 403 {object} middleware.ErrorEnvelope "Forbidden"
+// @Failure 404 {object} middleware.ErrorEnvelope "Issue or workspace not found"
+// @Failure 409 {object} middleware.ErrorEnvelope "Version conflict (OCC)"
+// @Router /api/v1/workspaces/{slug}/issues/{issueId}/archive [post]
+func (ctrl *IssueController) ArchiveIssue(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	actorUserID, _ := c.Get(middleware.ContextKeyUserID).(string)
+	issueID := c.Param("issueId")
+
+	var req ArchiveIssueRequest
+	if err := c.Bind(&req); err != nil {
+		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_INPUT", "Malformed request body", nil)
+	}
+
+	archived, err := ctrl.service.ArchiveIssue(c.Request().Context(), workspaceID, actorUserID, issueID, issue.ArchiveIssueInput{
+		Version:          req.Version,
+		ClientMutationID: req.ClientMutationID,
+	})
+	if err != nil {
+		return handleIssueMutationError(c, err)
+	}
+	return c.JSON(http.StatusOK, archived)
+}
+
+// RestoreIssue godoc
+// @Summary Restore an archived issue
+// @Description Restores a soft-archived issue back to the board with OCC version check and destination WIP limit enforcement. Restricted to owner, admin, and member roles.
+// @Tags issues
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Param issueId path string true "Issue UUID"
+// @Param request body RestoreIssueRequest true "Restore Issue Payload"
+// @Success 200 {object} domain.IssueDetail
+// @Failure 400 {object} middleware.ErrorEnvelope "Invalid input"
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 403 {object} middleware.ErrorEnvelope "Forbidden"
+// @Failure 404 {object} middleware.ErrorEnvelope "Issue or workspace not found"
+// @Failure 409 {object} middleware.ErrorEnvelope "Version conflict (OCC)"
+// @Failure 422 {object} middleware.ErrorEnvelope "Destination column WIP limit exceeded"
+// @Router /api/v1/workspaces/{slug}/issues/{issueId}/restore [post]
+func (ctrl *IssueController) RestoreIssue(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	actorUserID, _ := c.Get(middleware.ContextKeyUserID).(string)
+	issueID := c.Param("issueId")
+
+	var req RestoreIssueRequest
+	if err := c.Bind(&req); err != nil {
+		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_INPUT", "Malformed request body", nil)
+	}
+
+	restored, err := ctrl.service.RestoreIssue(c.Request().Context(), workspaceID, actorUserID, issueID, issue.RestoreIssueInput{
+		Version:          req.Version,
+		ColumnID:         req.ColumnID,
+		ClientMutationID: req.ClientMutationID,
+	})
+	if err != nil {
+		return handleIssueMutationError(c, err)
+	}
+	return c.JSON(http.StatusOK, restored)
+}
+
+// DeleteIssue godoc
+// @Summary Permanently delete an issue
+// @Description Permanently removes an issue and its comments while preserving an immutable workspace audit log. Restricted to owner and admin roles.
+// @Tags issues
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Param issueId path string true "Issue UUID"
+// @Param client_mutation_id query string false "Optional client mutation UUID for WS echo suppression"
+// @Success 200 {object} DeleteIssueResponse
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 403 {object} middleware.ErrorEnvelope "Forbidden"
+// @Failure 404 {object} middleware.ErrorEnvelope "Issue or workspace not found"
+// @Router /api/v1/workspaces/{slug}/issues/{issueId} [delete]
+func (ctrl *IssueController) DeleteIssue(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	actorUserID, _ := c.Get(middleware.ContextKeyUserID).(string)
+	issueID := c.Param("issueId")
+
+	var mutPtr *string
+	if raw := c.QueryParam("client_mutation_id"); raw != "" {
+		mutPtr = &raw
+	} else if rawCamel := c.QueryParam("clientMutationId"); rawCamel != "" {
+		mutPtr = &rawCamel
+	} else if c.Request().ContentLength > 0 {
+		var body struct {
+			ClientMutationID      *string `json:"client_mutation_id"`
+			ClientMutationIDCamel *string `json:"clientMutationId"`
+		}
+		if err := c.Bind(&body); err == nil {
+			if body.ClientMutationID != nil {
+				mutPtr = body.ClientMutationID
+			} else if body.ClientMutationIDCamel != nil {
+				mutPtr = body.ClientMutationIDCamel
+			}
+		}
+	}
+
+	info, err := ctrl.service.DeleteIssue(c.Request().Context(), workspaceID, actorUserID, issueID, mutPtr)
+	if err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+	return c.JSON(http.StatusOK, DeleteIssueResponse{
+		Message: "Issue permanently deleted.",
+		IssueID: info.IssueID,
+	})
 }

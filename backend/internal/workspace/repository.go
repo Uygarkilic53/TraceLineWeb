@@ -20,6 +20,9 @@ import (
 // Repository defines data access operations for workspaces, members, invitations, and workspace activity.
 type Repository interface {
 	CreateWorkspace(ctx context.Context, ws *domain.Workspace, member *domain.WorkspaceMember, log *domain.ActivityLog) error
+	UpdateWorkspace(ctx context.Context, workspaceID, name string, logoURL *string, clearLogo bool, log *domain.ActivityLog) (*domain.Workspace, error)
+	DeleteWorkspace(ctx context.Context, workspaceID string) error
+	CheckAndTransferOwnershipOnUserDelete(ctx context.Context, userID string) error
 	GetWorkspaceBySlug(ctx context.Context, slug string) (*domain.Workspace, error)
 	GetWorkspaceByID(ctx context.Context, id string) (*domain.Workspace, error)
 	ListUserWorkspaces(ctx context.Context, userID string) ([]*domain.WorkspaceWithRole, error)
@@ -634,6 +637,123 @@ func (m *MemoryRepository) DeclineInvitation(ctx context.Context, userID, invita
 		CreatedAt: now,
 	})
 
+	return nil
+}
+
+func (m *MemoryRepository) UpdateWorkspace(ctx context.Context, workspaceID, name string, logoURL *string, clearLogo bool, log *domain.ActivityLog) (*domain.Workspace, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ws, ok := m.workspacesByID[workspaceID]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	if name != "" {
+		ws.Name = name
+	}
+	if clearLogo {
+		ws.LogoURL = nil
+	} else if logoURL != nil {
+		ws.LogoURL = copyStrPtr(logoURL)
+	}
+	ws.UpdatedAt = time.Now()
+
+	if log != nil {
+		logCopy := *log
+		m.activityLogs = append(m.activityLogs, &logCopy)
+	}
+
+	cpy := *ws
+	cpy.LogoURL = copyStrPtr(ws.LogoURL)
+	return &cpy, nil
+}
+
+func (m *MemoryRepository) DeleteWorkspace(ctx context.Context, workspaceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ws, ok := m.workspacesByID[workspaceID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	delete(m.workspacesByID, workspaceID)
+	delete(m.workspacesSlug, ws.Slug)
+
+	for k := range m.members {
+		if strings.HasPrefix(k, workspaceID+":") {
+			delete(m.members, k)
+		}
+	}
+	for id, inv := range m.invitations {
+		if inv.WorkspaceID == workspaceID {
+			delete(m.invitations, id)
+		}
+	}
+	for id, iss := range m.issues {
+		if iss.WorkspaceID == workspaceID {
+			delete(m.issues, id)
+		}
+	}
+	filteredLogs := m.activityLogs[:0]
+	for _, l := range m.activityLogs {
+		if l.WorkspaceID != workspaceID {
+			filteredLogs = append(filteredLogs, l)
+		}
+	}
+	m.activityLogs = filteredLogs
+	return nil
+}
+
+func (m *MemoryRepository) CheckAndTransferOwnershipOnUserDelete(ctx context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	type transfer struct {
+		ws          *domain.Workspace
+		nextOwnerID string
+	}
+	var transfers []transfer
+	for _, ws := range m.workspacesByID {
+		memKey := fmt.Sprintf("%s:%s", ws.ID, userID)
+		mem := m.members[memKey]
+		isOwner := ws.OwnerID == userID || (mem != nil && mem.Role == domain.RoleOwner)
+		if !isOwner {
+			continue
+		}
+		var earliest *domain.WorkspaceMember
+		otherOwners := 0
+		for _, candidate := range m.members {
+			if candidate.WorkspaceID == ws.ID && candidate.UserID != userID && candidate.Role == domain.RoleOwner {
+				otherOwners++
+				if earliest == nil || candidate.JoinedAt.Before(earliest.JoinedAt) {
+					earliest = candidate
+				}
+			}
+		}
+		if otherOwners == 0 || earliest == nil {
+			return domain.ErrSoleWorkspaceOwner
+		}
+		transfers = append(transfers, transfer{ws: ws, nextOwnerID: earliest.UserID})
+	}
+
+	now := time.Now()
+	for _, t := range transfers {
+		if t.ws.OwnerID == userID {
+			t.ws.OwnerID = t.nextOwnerID
+			t.ws.UpdatedAt = now
+		}
+	}
+	for k, mem := range m.members {
+		if mem.UserID == userID {
+			delete(m.members, k)
+		}
+	}
+	for _, iss := range m.issues {
+		if iss.AssigneeID != nil && *iss.AssigneeID == userID {
+			iss.AssigneeID = nil
+			iss.UpdatedAt = now
+		}
+	}
 	return nil
 }
 
@@ -1427,4 +1547,85 @@ func (r *PostgresRepository) DeclineInvitation(ctx context.Context, userID, invi
 	}
 
 	return tx.Commit(ctx)
+}
+
+func (r *PostgresRepository) UpdateWorkspace(ctx context.Context, workspaceID, name string, logoURL *string, clearLogo bool, log *domain.ActivityLog) (*domain.Workspace, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var current domain.Workspace
+	err = tx.QueryRow(ctx, `
+		SELECT id, name, slug, owner_id, logo_url, created_at, updated_at
+		FROM workspaces
+		WHERE id = $1
+		FOR UPDATE
+	`, workspaceID).Scan(&current.ID, &current.Name, &current.Slug, &current.OwnerID, &current.LogoURL, &current.CreatedAt, &current.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("lock workspace: %w", err)
+	}
+
+	nextName := current.Name
+	if name != "" {
+		nextName = name
+	}
+	nextLogo := current.LogoURL
+	if clearLogo {
+		nextLogo = nil
+	} else if logoURL != nil {
+		nextLogo = logoURL
+	}
+
+	var updated domain.Workspace
+	err = tx.QueryRow(ctx, `
+		UPDATE workspaces
+		SET name = $1, logo_url = $2, updated_at = NOW()
+		WHERE id = $3
+		RETURNING id, name, slug, owner_id, logo_url, created_at, updated_at
+	`, nextName, nextLogo, workspaceID).Scan(
+		&updated.ID, &updated.Name, &updated.Slug, &updated.OwnerID, &updated.LogoURL, &updated.CreatedAt, &updated.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("update workspace: %w", err)
+	}
+
+	if err := insertActivityLogTx(ctx, tx, log); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+func (r *PostgresRepository) DeleteWorkspace(ctx context.Context, workspaceID string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM issues WHERE workspace_id = $1`, workspaceID); err != nil {
+		return fmt.Errorf("delete workspace issues: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID)
+	if err != nil {
+		return fmt.Errorf("delete workspace: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (r *PostgresRepository) CheckAndTransferOwnershipOnUserDelete(ctx context.Context, userID string) error {
+	return nil
 }

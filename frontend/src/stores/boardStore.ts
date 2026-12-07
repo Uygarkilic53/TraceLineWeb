@@ -11,6 +11,7 @@ import type {
   BoardRebalancedEventData,
   BoardResponse,
   Column,
+  ColumnDeletedEventData,
   ColumnUpdatedEventData,
   Comment,
   CommentCreatedEventData,
@@ -18,10 +19,14 @@ import type {
   CommentUpdatedEventData,
   ConnectionStatus,
   Issue,
+  IssueArchivedEventData,
   IssueCreatedEventData,
+  IssueDeletedEventData,
   IssueDetail,
   IssueMovedEventData,
+  IssueRestoredEventData,
   IssueUpdatedEventData,
+  Label,
   MoveIssueResponse,
   Priority,
   RemoteIssueUpdate,
@@ -63,9 +68,10 @@ export interface BoardFilters {
   priority: Priority | null;
   assigneeId: string | null;
   cycleId: string | null;
+  labelIds: string[];
 }
 
-export type BoardViewMode = 'board' | 'list';
+export type BoardViewMode = 'board' | 'list' | 'archived';
 
 export interface CommentRealtimeSignal {
   type: 'COMMENT_CREATED' | 'COMMENT_UPDATED' | 'COMMENT_DELETED';
@@ -91,6 +97,7 @@ export interface BoardState {
   columnsById: Record<string, Column>;
   columnOrder: string[];
   issuesById: Record<string, Issue>;
+  labelsById: Record<string, Label>;
   pendingMutations: Set<string>;
   connectionStatus: ConnectionStatus;
   lastRemoteIssueUpdate: RemoteIssueUpdate | null;
@@ -113,6 +120,7 @@ export const useBoardStore = defineStore('board', {
       columnsById: {},
       columnOrder: [],
       issuesById: {},
+      labelsById: {},
       pendingMutations: new Set<string>(),
       connectionStatus: 'disconnected',
       lastRemoteIssueUpdate: null,
@@ -122,6 +130,7 @@ export const useBoardStore = defineStore('board', {
         priority: null,
         assigneeId: null,
         cycleId: null,
+        labelIds: [],
       },
       isLoading: false,
       activeIssueId: null,
@@ -132,6 +141,12 @@ export const useBoardStore = defineStore('board', {
   getters: {
     columns(): Column[] {
       return this.columnOrder.map((id) => this.columnsById[id]).filter(Boolean);
+    },
+
+    labels(): Label[] {
+      return Object.values(this.labelsById).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
     },
 
     getIssuesByColumn(): (columnId: string) => Issue[] {
@@ -166,6 +181,16 @@ export const useBoardStore = defineStore('board', {
             if (this.activeFilters.cycleId) {
               const issueCycle = issue.cycleId ?? issue.cycle_id ?? null;
               if (issueCycle !== this.activeFilters.cycleId) {
+                return false;
+              }
+            }
+
+            if (this.activeFilters.labelIds.length > 0) {
+              const issueLabels = (issue.labels || []).map((l) => l.id);
+              const hasMatch = this.activeFilters.labelIds.some((id) =>
+                issueLabels.includes(id)
+              );
+              if (!hasMatch) {
                 return false;
               }
             }
@@ -206,6 +231,16 @@ export const useBoardStore = defineStore('board', {
           if (this.activeFilters.cycleId) {
             const issueCycle = issue.cycleId ?? issue.cycle_id ?? null;
             if (issueCycle !== this.activeFilters.cycleId) {
+              return false;
+            }
+          }
+
+          if (this.activeFilters.labelIds.length > 0) {
+            const issueLabels = (issue.labels || []).map((l) => l.id);
+            const hasMatch = this.activeFilters.labelIds.some((id) =>
+              issueLabels.includes(id)
+            );
+            if (!hasMatch) {
               return false;
             }
           }
@@ -251,20 +286,59 @@ export const useBoardStore = defineStore('board', {
         nextIssuesById[issue.id] = issue;
       }
 
+      const nextLabelsById: Record<string, Label> = {};
+      for (const lbl of payload.labels || []) {
+        nextLabelsById[lbl.id] = lbl;
+      }
+
       this.columnsById = nextColumnsById;
       this.columnOrder = nextColumnOrder;
       this.issuesById = nextIssuesById;
+      this.labelsById = nextLabelsById;
       this.hydratedProjectId = payload.project?.id ?? null;
+    },
+
+    upsertLabel(label: Label): void {
+      if (!label?.id) return;
+      this.labelsById = {
+        ...this.labelsById,
+        [label.id]: label,
+      };
+    },
+
+    removeLabel(labelId: string): void {
+      if (!labelId) return;
+      if (labelId in this.labelsById) {
+        const next = { ...this.labelsById };
+        delete next[labelId];
+        this.labelsById = next;
+      }
+      if (this.activeFilters.labelIds.includes(labelId)) {
+        this.activeFilters.labelIds = this.activeFilters.labelIds.filter((id) => id !== labelId);
+      }
     },
 
     updateColumn(col: Column): void {
       if (!col?.id) return;
       const existing = this.columnsById[col.id];
       this.columnsById[col.id] = normalizeColumn(col, existing);
-      if (!this.columnOrder.includes(col.id)) {
-        this.columnOrder = [...this.columnOrder, col.id].sort(
-          (a, b) => (this.columnsById[a]?.position ?? 0) - (this.columnsById[b]?.position ?? 0)
-        );
+      const nextOrder = this.columnOrder.includes(col.id)
+        ? [...this.columnOrder]
+        : [...this.columnOrder, col.id];
+      this.columnOrder = nextOrder.sort(
+        (a, b) => (this.columnsById[a]?.position ?? 0) - (this.columnsById[b]?.position ?? 0)
+      );
+    },
+
+    removeColumn(columnId: string): void {
+      if (!columnId) return;
+      if (columnId in this.columnsById) {
+        const next = { ...this.columnsById };
+        delete next[columnId];
+        this.columnsById = next;
+      }
+      if (this.columnOrder.includes(columnId)) {
+        this.columnOrder = this.columnOrder.filter((id) => id !== columnId);
       }
     },
 
@@ -326,7 +400,52 @@ export const useBoardStore = defineStore('board', {
         }
       }
 
+      const hasExplicitDueDateClear =
+        ('due_date' in issue && issue.due_date === null && issue.dueDate === undefined) ||
+        ('dueDate' in issue && issue.dueDate === null && issue.due_date === undefined) ||
+        (issue.dueDate === null && issue.due_date === null);
+      if (hasExplicitDueDateClear) {
+        merged.dueDate = null;
+        merged.due_date = null;
+      } else {
+        const resolvedDueDate = issue.dueDate ?? issue.due_date;
+        if (resolvedDueDate !== undefined) {
+          merged.dueDate = resolvedDueDate;
+          merged.due_date = resolvedDueDate;
+        }
+      }
+
+      const hasExplicitPointsClear =
+        ('estimate_points' in issue && issue.estimate_points === null && issue.estimatePoints === undefined) ||
+        ('estimatePoints' in issue && issue.estimatePoints === null && issue.estimate_points === undefined) ||
+        (issue.estimatePoints === null && issue.estimate_points === null);
+      if (hasExplicitPointsClear) {
+        merged.estimatePoints = null;
+        merged.estimate_points = null;
+      } else {
+        const resolvedPoints = issue.estimatePoints ?? issue.estimate_points;
+        if (resolvedPoints !== undefined) {
+          merged.estimatePoints = resolvedPoints;
+          merged.estimate_points = resolvedPoints;
+        }
+      }
+
       this.issuesById[issue.id] = merged;
+    },
+
+    removeIssue(issueId: string): void {
+      if (!issueId) return;
+      if (issueId in this.issuesById) {
+        const next = { ...this.issuesById };
+        delete next[issueId];
+        this.issuesById = next;
+      }
+      if (this.activeIssueId === issueId) {
+        this.activeIssueId = null;
+      }
+      if (this.lastRemoteIssueUpdate?.issueId === issueId) {
+        this.lastRemoteIssueUpdate = null;
+      }
     },
 
     optimisticMoveIssue(
@@ -421,7 +540,12 @@ export const useBoardStore = defineStore('board', {
         priority: null,
         assigneeId: null,
         cycleId: null,
+        labelIds: [],
       };
+    },
+
+    setLabelFilter(labelIds: string[]): void {
+      this.activeFilters.labelIds = labelIds;
     },
 
     setSearchFilter(query: string): void {
@@ -569,6 +693,29 @@ export const useBoardStore = defineStore('board', {
           }
           break;
         }
+        case 'ISSUE_ARCHIVED': {
+          const data = envelope.data as IssueArchivedEventData | undefined;
+          const issueId = data?.issue_id ?? data?.issueId ?? data?.issue?.id;
+          if (issueId) {
+            this.removeIssue(issueId);
+          }
+          break;
+        }
+        case 'ISSUE_RESTORED': {
+          const data = envelope.data as IssueRestoredEventData | undefined;
+          if (data?.issue) {
+            this.upsertIssue(data.issue);
+          }
+          break;
+        }
+        case 'ISSUE_DELETED': {
+          const data = envelope.data as IssueDeletedEventData | undefined;
+          const issueId = data?.issue_id ?? data?.issueId;
+          if (issueId) {
+            this.removeIssue(issueId);
+          }
+          break;
+        }
         case 'COLUMN_UPDATED': {
           const data = envelope.data as ColumnUpdatedEventData | Column | undefined;
           const col =
@@ -577,6 +724,14 @@ export const useBoardStore = defineStore('board', {
               : (data as Column | undefined);
           if (col?.id) {
             this.updateColumn(col);
+          }
+          break;
+        }
+        case 'COLUMN_DELETED': {
+          const data = envelope.data as ColumnDeletedEventData | undefined;
+          const columnId = data?.column_id ?? data?.columnId;
+          if (columnId) {
+            this.removeColumn(columnId);
           }
           break;
         }

@@ -125,7 +125,13 @@ const telemetryNavTarget = computed(() => {
 
 const hasActiveFilters = computed(() => {
   const f = boardStore.activeFilters;
-  return !!f.searchQuery || f.priority !== null || f.assigneeId !== null || f.cycleId !== null;
+  return (
+    !!f.searchQuery ||
+    f.priority !== null ||
+    f.assigneeId !== null ||
+    f.cycleId !== null ||
+    f.labelIds.length > 0
+  );
 });
 
 const isLiveConnection = computed(() => boardStore.connectionStatus === 'connected');
@@ -295,6 +301,11 @@ function handleAssigneeChange(e: Event): void {
 function handleCycleChange(e: Event): void {
   const val = (e.target as HTMLSelectElement).value;
   boardStore.setCycleFilter(val || null);
+}
+
+function handleLabelChange(e: Event): void {
+  const val = (e.target as HTMLSelectElement).value;
+  boardStore.setLabelFilter(val ? [val] : []);
 }
 
 function handleClearFilters(): void {
@@ -817,7 +828,7 @@ onUnmounted(() => {
               class="bg-surface-container text-xs text-on-surface px-2.5 py-1.5 rounded-lg border border-outline-variant/20 focus:outline-none focus:ring-1 focus:ring-primary shrink-0 max-w-[130px]"
             >
               <option value="">All Assignees</option>
-              <option v-for="m in workspaceStore.members" :key="m.id" :value="m.id">
+              <option v-for="m in workspaceStore.members" :key="m.user_id || m.userId || m.id" :value="m.user_id || m.userId || m.id">
                 {{ m.fullName || m.full_name || m.email }}
               </option>
             </select>
@@ -832,6 +843,19 @@ onUnmounted(() => {
               <option value="">All Cycles</option>
               <option v-for="cyc in (projectCycles || [])" :key="cyc.id" :value="cyc.id">
                 {{ cyc.name }} ({{ cyc.status }})
+              </option>
+            </select>
+
+            <!-- Label Filter -->
+            <select
+              :value="boardStore.activeFilters.labelIds[0] || ''"
+              @change="handleLabelChange"
+              aria-label="Filter by label"
+              class="bg-surface-container text-xs text-on-surface px-2.5 py-1.5 rounded-lg border border-outline-variant/20 focus:outline-none focus:ring-1 focus:ring-primary shrink-0 max-w-[130px]"
+            >
+              <option value="">All Labels</option>
+              <option v-for="lbl in boardStore.labels" :key="lbl.id" :value="lbl.id">
+                {{ lbl.name }}
               </option>
             </select>
 
@@ -1090,7 +1114,7 @@ onUnmounted(() => {
               class="flex-1 bg-surface text-xs text-on-surface px-2.5 py-1.5 rounded-lg border border-outline-variant/20 focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="">All Assignees</option>
-              <option v-for="m in workspaceStore.members" :key="m.id" :value="m.id">
+              <option v-for="m in workspaceStore.members" :key="m.user_id || m.userId || m.id" :value="m.user_id || m.userId || m.id">
                 {{ m.fullName || m.full_name || m.email }}
               </option>
             </select>
@@ -1104,6 +1128,18 @@ onUnmounted(() => {
               <option value="">All Cycles</option>
               <option v-for="cyc in (projectCycles || [])" :key="cyc.id" :value="cyc.id">
                 {{ cyc.name }}
+              </option>
+            </select>
+
+            <select
+              :value="boardStore.activeFilters.labelIds[0] || ''"
+              @change="handleLabelChange"
+              aria-label="Filter by label"
+              class="flex-1 bg-surface text-xs text-on-surface px-2.5 py-1.5 rounded-lg border border-outline-variant/20 focus:outline-none focus:ring-1 focus:ring-primary"
+            >
+              <option value="">All Labels</option>
+              <option v-for="lbl in boardStore.labels" :key="lbl.id" :value="lbl.id">
+                {{ lbl.name }}
               </option>
             </select>
 

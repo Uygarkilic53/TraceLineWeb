@@ -9,6 +9,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/mail"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,32 @@ import (
 	"github.com/google/uuid"
 	"traceline/internal/domain"
 )
+
+type sessionMetaContextKey struct{}
+
+// SessionMeta captures client metadata attached to newly issued or rotated refresh tokens.
+type SessionMeta struct {
+	UserAgent string
+	IPAddress string
+}
+
+// WithSessionMeta attaches SessionMeta to a context for auth service calls.
+func WithSessionMeta(ctx context.Context, meta SessionMeta) context.Context {
+	return context.WithValue(ctx, sessionMetaContextKey{}, meta)
+}
+
+// SessionMetaFromContext extracts SessionMeta from a context if present.
+func SessionMetaFromContext(ctx context.Context) SessionMeta {
+	if ctx == nil {
+		return SessionMeta{}
+	}
+	if meta, ok := ctx.Value(sessionMetaContextKey{}).(SessionMeta); ok {
+		return meta
+	}
+	return SessionMeta{}
+}
+
+var timezonePattern = regexp.MustCompile(`^[A-Za-z0-9_/+:-]{1,64}$`)
 
 const (
 	sessionRefreshExpires = 24 * time.Hour
@@ -28,12 +56,16 @@ type RegisterDTO struct {
 	Password   string
 	FullName   string
 	RememberMe *bool
+	UserAgent  string
+	IPAddress  string
 }
 
 type LoginDTO struct {
 	Email      string
 	Password   string
 	RememberMe *bool
+	UserAgent  string
+	IPAddress  string
 }
 
 type AuthResult struct {
@@ -59,14 +91,15 @@ type refreshFlight struct {
 }
 
 type Service struct {
-	repo                Repository
-	hasher              *PasswordHasher
-	tokenManager        *TokenManager
-	mailer              Mailer
-	oauthClient         OAuthClient
-	avatarStorage       AvatarStorage
-	frontendURL         string
-	refreshTokenExpires time.Duration
+	repo                  Repository
+	hasher                *PasswordHasher
+	tokenManager          *TokenManager
+	mailer                Mailer
+	oauthClient           OAuthClient
+	avatarStorage         AvatarStorage
+	accountWorkspaceGuard func(ctx context.Context, userID string) error
+	frontendURL           string
+	refreshTokenExpires   time.Duration
 
 	refreshMu       sync.Mutex
 	recentRefreshes map[string]*recentRefreshEntry
@@ -117,6 +150,12 @@ func (s *Service) SetAvatarStorage(storage AvatarStorage) {
 	}
 }
 
+// SetAccountWorkspaceGuard registers a cross-domain guard that blocks deleting a user
+// who is sole owner of a workspace and transfers workspace.owner_id to a co-owner.
+func (s *Service) SetAccountWorkspaceGuard(guard func(ctx context.Context, userID string) error) {
+	s.accountWorkspaceGuard = guard
+}
+
 // Register creates a new user, hashes password with Argon2id, and generates initial tokens.
 func (s *Service) Register(ctx context.Context, dto RegisterDTO) (*AuthResult, error) {
 	email := strings.ToLower(strings.TrimSpace(dto.Email))
@@ -150,6 +189,7 @@ func (s *Service) Register(ctx context.Context, dto RegisterDTO) (*AuthResult, e
 		Email:        email,
 		PasswordHash: hash,
 		FullName:     fullName,
+		Timezone:     "UTC",
 		AvatarURL:    nil,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -159,6 +199,9 @@ func (s *Service) Register(ctx context.Context, dto RegisterDTO) (*AuthResult, e
 		return nil, err
 	}
 
+	if dto.UserAgent != "" || dto.IPAddress != "" {
+		ctx = WithSessionMeta(ctx, SessionMeta{UserAgent: dto.UserAgent, IPAddress: dto.IPAddress})
+	}
 	return s.issueAuthSession(ctx, user, resolveRememberMe(dto.RememberMe))
 }
 
@@ -182,6 +225,9 @@ func (s *Service) Login(ctx context.Context, dto LoginDTO) (*AuthResult, error) 
 		return nil, domain.ErrInvalidCredentials
 	}
 
+	if dto.UserAgent != "" || dto.IPAddress != "" {
+		ctx = WithSessionMeta(ctx, SessionMeta{UserAgent: dto.UserAgent, IPAddress: dto.IPAddress})
+	}
 	return s.issueAuthSession(ctx, user, resolveRememberMe(dto.RememberMe))
 }
 
@@ -284,13 +330,14 @@ func (s *Service) RefreshToken(ctx context.Context, rawRefreshToken string) (*Au
 
 	tokenHash := domain.HashToken(rawRefreshToken)
 
+	meta := SessionMetaFromContext(ctx)
 	s.refreshMu.Lock()
 	flight, exists := s.refreshFlights[tokenHash]
 	if !exists {
 		flight = &refreshFlight{done: make(chan struct{})}
 		s.refreshFlights[tokenHash] = flight
 		go func() {
-			opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			opCtx, cancel := context.WithTimeout(WithSessionMeta(context.WithoutCancel(ctx), meta), 10*time.Second)
 			defer cancel()
 
 			res, err := s.executeRefreshToken(opCtx, tokenHash)
@@ -363,11 +410,22 @@ func (s *Service) executeRefreshToken(ctx context.Context, tokenHash string) (*A
 	rememberMe := s.isRememberMeRecord(record)
 	newExpiresAt := now.Add(s.refreshDurationForRememberMe(rememberMe))
 	newTokenHash := domain.HashToken(newRawToken)
+	meta := SessionMetaFromContext(ctx)
+	ua := strings.TrimSpace(meta.UserAgent)
+	if ua == "" {
+		ua = record.UserAgent
+	}
+	ip := strings.TrimSpace(meta.IPAddress)
+	if ip == "" {
+		ip = record.IPAddress
+	}
 	newRecord := &domain.RefreshTokenRecord{
 		ID:        uuid.New().String(),
 		UserID:    user.ID,
 		FamilyID:  record.FamilyID,
 		TokenHash: newTokenHash,
+		UserAgent: ua,
+		IPAddress: ip,
 		ExpiresAt: newExpiresAt,
 		RevokedAt: nil,
 		CreatedAt: now,
@@ -482,13 +540,7 @@ func (s *Service) HandleOAuthCallback(ctx context.Context, provider, code string
 		return nil, err
 	}
 
-	// New user: auto-register with OAuth credentials
-	randomPass, _ := generateRandomHex(16)
-	hash, err := s.hasher.HashPassword(randomPass + "A1!")
-	if err != nil {
-		return nil, fmt.Errorf("hash oauth placeholder password: %w", err)
-	}
-
+	// New user: auto-register with OAuth credentials (no local password set)
 	now := time.Now()
 	var av *string
 	if profile.AvatarURL != nil && *profile.AvatarURL != "" {
@@ -503,8 +555,9 @@ func (s *Service) HandleOAuthCallback(ctx context.Context, provider, code string
 	user = &domain.User{
 		ID:           uuid.New().String(),
 		Email:        normEmail,
-		PasswordHash: hash,
+		PasswordHash: "",
 		FullName:     fullName,
+		Timezone:     "UTC",
 		AvatarURL:    av,
 		AuthProvider: provider,
 		OAuthID:      &profile.OAuthID,
@@ -545,13 +598,7 @@ func (s *Service) OAuthLogin(ctx context.Context, provider, email, fullName, ava
 		return nil, err
 	}
 
-	// Auto-register OAuth user
-	randomPass, _ := generateRandomHex(16)
-	hash, err := s.hasher.HashPassword(randomPass + "A1!")
-	if err != nil {
-		return nil, fmt.Errorf("hash oauth placeholder password: %w", err)
-	}
-
+	// Auto-register OAuth user (no local password set)
 	now := time.Now()
 	var av *string
 	if avatarURL != "" {
@@ -560,8 +607,9 @@ func (s *Service) OAuthLogin(ctx context.Context, provider, email, fullName, ava
 	user = &domain.User{
 		ID:           uuid.New().String(),
 		Email:        email,
-		PasswordHash: hash,
+		PasswordHash: "",
 		FullName:     fullName,
+		Timezone:     "UTC",
 		AvatarURL:    av,
 		AuthProvider: provider,
 		CreatedAt:    now,
@@ -695,11 +743,14 @@ func (s *Service) issueAuthSession(ctx context.Context, user *domain.User, remem
 	expiresAt := now.Add(s.refreshDurationForRememberMe(rememberMe))
 	familyID := uuid.New().String()
 
+	meta := SessionMetaFromContext(ctx)
 	tokenRecord := &domain.RefreshTokenRecord{
 		ID:        uuid.New().String(),
 		UserID:    user.ID,
 		FamilyID:  familyID,
 		TokenHash: domain.HashToken(rawRefreshToken),
+		UserAgent: strings.TrimSpace(meta.UserAgent),
+		IPAddress: strings.TrimSpace(meta.IPAddress),
 		ExpiresAt: expiresAt,
 		RevokedAt: nil,
 		CreatedAt: now,
@@ -760,7 +811,7 @@ func (s *Service) UploadAvatar(ctx context.Context, userID string, fileHeader *m
 	}
 	defer func() { _ = f.Close() }()
 
-	publicID := fmt.Sprintf("%s_%d", user.ID, time.Now().UnixNano())
+	publicID := fmt.Sprintf("%s_%d_%s", user.ID, time.Now().UnixNano(), uuid.NewString()[:8])
 	newAvatarURL, err := s.avatarStorage.UploadAvatar(ctx, f, fileHeader.Filename, publicID)
 	if err != nil {
 		return nil, "", err
@@ -839,4 +890,219 @@ func validateAvatarFile(fileHeader *multipart.FileHeader) error {
 	}
 
 	return nil
+}
+
+// UpdateProfile updates the authenticated user's profile fields (full_name, role_title, timezone).
+func (s *Service) UpdateProfile(ctx context.Context, userID string, fullName, roleTitle, timezone *string) (*domain.User, error) {
+	if fullName == nil && roleTitle == nil && timezone == nil {
+		return nil, fmt.Errorf("%w: at least one profile field is required", domain.ErrInvalidInput)
+	}
+
+	user, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if fullName != nil {
+		trimmed := strings.TrimSpace(*fullName)
+		if trimmed == "" || len(trimmed) > 100 {
+			return nil, fmt.Errorf("%w: full_name must be between 1 and 100 characters", domain.ErrInvalidInput)
+		}
+		user.FullName = trimmed
+	}
+
+	if roleTitle != nil {
+		trimmed := strings.TrimSpace(*roleTitle)
+		if len(trimmed) > 100 {
+			return nil, fmt.Errorf("%w: role_title must be 100 characters or less", domain.ErrInvalidInput)
+		}
+		user.RoleTitle = trimmed
+	}
+
+	if timezone != nil {
+		trimmed := strings.TrimSpace(*timezone)
+		if !timezonePattern.MatchString(trimmed) {
+			return nil, fmt.Errorf("%w: invalid timezone format", domain.ErrInvalidInput)
+		}
+		user.Timezone = trimmed
+	}
+
+	user.UpdatedAt = time.Now()
+	if err := s.repo.UpdateUser(ctx, user); err != nil {
+		return nil, err
+	}
+	return s.repo.GetUserByID(ctx, userID)
+}
+
+// ChangePassword verifies current credentials (when a password exists), updates the password,
+// and revokes all other active sessions while optionally keeping the caller's current session family.
+func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword, currentRawRefreshToken string) error {
+	user, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	if user.PasswordHash != "" {
+		if currentPassword == "" {
+			return domain.ErrInvalidCredentials
+		}
+		valid, err := s.hasher.VerifyPassword(currentPassword, user.PasswordHash)
+		if err != nil || !valid {
+			return domain.ErrInvalidCredentials
+		}
+	}
+
+	if err := ValidatePasswordStrength(newPassword); err != nil {
+		return err
+	}
+
+	newHash, err := s.hasher.HashPassword(newPassword)
+	if err != nil {
+		return fmt.Errorf("hash new password: %w", err)
+	}
+
+	if err := s.repo.UpdatePassword(ctx, userID, newHash); err != nil {
+		return fmt.Errorf("update user password: %w", err)
+	}
+
+	keepFamilyID := s.resolveCurrentFamilyID(ctx, userID, currentRawRefreshToken)
+	if err := s.repo.RevokeOtherRefreshTokenFamilies(ctx, userID, keepFamilyID); err != nil {
+		return err
+	}
+	s.invalidateRecentRefreshUser(userID)
+	return nil
+}
+
+// ListSessions returns active device sessions for the authenticated user, sorted current-first then newest-first.
+func (s *Service) ListSessions(ctx context.Context, userID, currentRawRefreshToken string) ([]*domain.SessionSummary, error) {
+	tokens, err := s.repo.ListActiveRefreshTokensByUserID(ctx, userID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+
+	currentFamilyID := s.resolveCurrentFamilyID(ctx, userID, currentRawRefreshToken)
+	currentHash := ""
+	if strings.TrimSpace(currentRawRefreshToken) != "" {
+		currentHash = domain.HashToken(currentRawRefreshToken)
+	}
+
+	byFamily := make(map[string]*domain.SessionSummary)
+	order := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		isCurr := (currentFamilyID != "" && tok.FamilyID == currentFamilyID) || (currentHash != "" && tok.TokenHash == currentHash)
+		existing, ok := byFamily[tok.FamilyID]
+		if !ok {
+			byFamily[tok.FamilyID] = &domain.SessionSummary{
+				ID:        tok.ID,
+				FamilyID:  tok.FamilyID,
+				UserAgent: tok.UserAgent,
+				IPAddress: tok.IPAddress,
+				CreatedAt: tok.CreatedAt,
+				ExpiresAt: tok.ExpiresAt,
+				IsCurrent: isCurr,
+			}
+			order = append(order, tok.FamilyID)
+		} else {
+			if tok.CreatedAt.After(existing.CreatedAt) {
+				existing.ID = tok.ID
+				existing.CreatedAt = tok.CreatedAt
+				existing.ExpiresAt = tok.ExpiresAt
+				if tok.UserAgent != "" {
+					existing.UserAgent = tok.UserAgent
+				}
+				if tok.IPAddress != "" {
+					existing.IPAddress = tok.IPAddress
+				}
+			}
+			if isCurr {
+				existing.IsCurrent = true
+			}
+		}
+	}
+
+	out := make([]*domain.SessionSummary, 0, len(order))
+	for _, famID := range order {
+		out = append(out, byFamily[famID])
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsCurrent != out[j].IsCurrent {
+			return out[i].IsCurrent
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+// RevokeSession revokes a single session owned by userID.
+func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("%w: session_id is required", domain.ErrInvalidInput)
+	}
+	if err := s.repo.RevokeRefreshTokenByUser(ctx, userID, sessionID); err != nil {
+		return err
+	}
+	s.invalidateRecentRefreshUser(userID)
+	return nil
+}
+
+// RevokeOtherSessions revokes all active sessions except the caller's current session family.
+func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentRawRefreshToken string) error {
+	keepFamilyID := s.resolveCurrentFamilyID(ctx, userID, currentRawRefreshToken)
+	if err := s.repo.RevokeOtherRefreshTokenFamilies(ctx, userID, keepFamilyID); err != nil {
+		return err
+	}
+	s.invalidateRecentRefreshUser(userID)
+	return nil
+}
+
+// DeleteAccount verifies confirmation/credentials, checks workspace ownership transfer constraints,
+// deletes the user account permanently, and cleans up any uploaded avatar.
+func (s *Service) DeleteAccount(ctx context.Context, userID, password, confirmation string) error {
+	if !strings.EqualFold(strings.TrimSpace(confirmation), "DELETE") {
+		return fmt.Errorf("%w: confirmation must be DELETE", domain.ErrInvalidInput)
+	}
+
+	user, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	if user.PasswordHash != "" {
+		if password == "" {
+			return domain.ErrInvalidCredentials
+		}
+		valid, err := s.hasher.VerifyPassword(password, user.PasswordHash)
+		if err != nil || !valid {
+			return domain.ErrInvalidCredentials
+		}
+	}
+
+	if s.accountWorkspaceGuard != nil {
+		if err := s.accountWorkspaceGuard(ctx, userID); err != nil {
+			return err
+		}
+	}
+
+	if err := s.repo.DeleteUserAccount(ctx, userID); err != nil {
+		return err
+	}
+
+	s.invalidateRecentRefreshUser(userID)
+	if user.AvatarURL != nil && *user.AvatarURL != "" && s.avatarStorage != nil {
+		_ = s.avatarStorage.DeleteAvatar(ctx, *user.AvatarURL)
+	}
+	return nil
+}
+
+func (s *Service) resolveCurrentFamilyID(ctx context.Context, userID, rawRefreshToken string) string {
+	rawRefreshToken = strings.TrimSpace(rawRefreshToken)
+	if rawRefreshToken == "" {
+		return ""
+	}
+	rec, err := s.repo.GetRefreshTokenByHash(ctx, domain.HashToken(rawRefreshToken))
+	if err != nil || rec == nil || rec.UserID != userID {
+		return ""
+	}
+	return rec.FamilyID
 }

@@ -290,6 +290,32 @@ describe('useWebSocket', () => {
     expect(boardStore.issuesById['iss-1'].version).toBe(3);
     expect(onIssueRemoteUpdate).toHaveBeenCalledWith('iss-1');
 
+    // Remote archive -> removes issue from store
+    sock.simulateMessage({
+      event: 'ISSUE_ARCHIVED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'usr-2',
+      client_mutation_id: 'mut-remote-arch',
+      timestamp: '2026-11-25T16:50:10Z',
+      data: { issue_id: 'iss-1' },
+    });
+    expect(boardStore.issuesById['iss-1']).toBeUndefined();
+    expect(onIssueRemoteUpdate).toHaveBeenCalledWith('iss-1');
+
+    // Remote restore -> adds issue back to store
+    sock.simulateMessage({
+      event: 'ISSUE_RESTORED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'usr-2',
+      client_mutation_id: 'mut-remote-rest',
+      timestamp: '2026-11-25T16:50:15Z',
+      data: { issue: { ...issue, version: 4 } },
+    });
+    expect(boardStore.issuesById['iss-1']).toBeDefined();
+    expect(boardStore.issuesById['iss-1'].version).toBe(4);
+
     scope.stop();
   });
 });

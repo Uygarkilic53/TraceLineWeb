@@ -13,11 +13,15 @@ const (
 	EventIssueCreated    = "ISSUE_CREATED"
 	EventIssueUpdated    = "ISSUE_UPDATED"
 	EventIssueMoved      = "ISSUE_MOVED"
+	EventIssueArchived   = "ISSUE_ARCHIVED"
+	EventIssueRestored   = "ISSUE_RESTORED"
+	EventIssueDeleted    = "ISSUE_DELETED"
 	EventBoardRebalanced = "BOARD_REBALANCED"
 	EventCommentCreated  = "COMMENT_CREATED"
 	EventCommentUpdated  = "COMMENT_UPDATED"
 	EventCommentDeleted  = "COMMENT_DELETED"
 	EventColumnUpdated   = "COLUMN_UPDATED"
+	EventColumnDeleted   = "COLUMN_DELETED"
 )
 
 // ProjectChannel returns the Redis Pub/Sub channel name for a workspace project board.

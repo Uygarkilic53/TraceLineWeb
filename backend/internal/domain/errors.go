@@ -32,4 +32,7 @@ var (
 	ErrActiveCycleExists            = errors.New("an active cycle already exists for this project")
 	ErrInvalidCycleTransition       = errors.New("invalid cycle status transition")
 	ErrCompletedCycleAssignment     = errors.New("cannot assign an issue to a completed cycle")
+	ErrLabelNameInUse               = errors.New("a label with this name already exists in the workspace")
+	ErrSoleWorkspaceOwner           = errors.New("cannot delete account while sole owner of one or more workspaces")
+	ErrColumnNotEmpty               = errors.New("cannot delete column that still contains issues")
 )

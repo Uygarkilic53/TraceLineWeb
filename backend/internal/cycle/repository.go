@@ -99,7 +99,7 @@ func (m *MemoryRepository) CheckProjectExists(ctx context.Context, workspaceID, 
 func (m *MemoryRepository) computeStatsLocked(workspaceID, cycleID string) domain.CycleStats {
 	var stats domain.CycleStats
 	for _, iss := range m.issues {
-		if iss.WorkspaceID != workspaceID || iss.CycleID == nil || *iss.CycleID != cycleID {
+		if iss.WorkspaceID != workspaceID || iss.CycleID == nil || *iss.CycleID != cycleID || iss.ArchivedAt != nil {
 			continue
 		}
 		stats.TotalIssues++
@@ -168,7 +168,7 @@ func (m *MemoryRepository) GetCycleWithIssues(ctx context.Context, workspaceID, 
 	stats := m.computeStatsLocked(workspaceID, cycleID)
 	issues := make([]*domain.IssueDetail, 0)
 	for _, iss := range m.issues {
-		if iss.WorkspaceID == workspaceID && iss.CycleID != nil && *iss.CycleID == cycleID {
+		if iss.WorkspaceID == workspaceID && iss.CycleID != nil && *iss.CycleID == cycleID && iss.ArchivedAt == nil {
 			cpy := *iss
 			issues = append(issues, &cpy)
 		}
@@ -342,7 +342,7 @@ func (r *PostgresRepository) ListCycles(ctx context.Context, workspaceID, projec
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)), 0)::int AS total_points,
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)) FILTER (WHERE col.category = 'completed'), 0)::int AS completed_points
 		FROM cycles c
-		LEFT JOIN issues i ON i.cycle_id = c.id AND i.workspace_id = c.workspace_id
+		LEFT JOIN issues i ON i.cycle_id = c.id AND i.workspace_id = c.workspace_id AND i.archived_at IS NULL
 		LEFT JOIN columns col ON i.column_id = col.id AND i.workspace_id = col.workspace_id
 		WHERE c.workspace_id = $1 AND c.project_id = $2
 	`
@@ -390,7 +390,7 @@ func (r *PostgresRepository) GetCycleWithIssues(ctx context.Context, workspaceID
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)), 0)::int AS total_points,
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)) FILTER (WHERE col.category = 'completed'), 0)::int AS completed_points
 		FROM cycles c
-		LEFT JOIN issues i ON i.cycle_id = c.id AND i.workspace_id = c.workspace_id
+		LEFT JOIN issues i ON i.cycle_id = c.id AND i.workspace_id = c.workspace_id AND i.archived_at IS NULL
 		LEFT JOIN columns col ON i.column_id = col.id AND i.workspace_id = col.workspace_id
 		WHERE c.id = $1 AND c.workspace_id = $2
 		GROUP BY c.id
@@ -406,7 +406,7 @@ func (r *PostgresRepository) GetCycleWithIssues(ctx context.Context, workspaceID
 
 	issuesQuery := `
 		SELECT i.id, i.workspace_id, i.project_id, i.column_id, i.cycle_id, i.number,
-		       i.title, i.description, i.priority, i.assignee_id, i.reporter_id,
+		       i.title, i.description, i.priority, i.assignee_id, COALESCE(i.reporter_id::text, ''),
 		       i.position, i.version, i.due_date, i.estimate_points, i.created_at, i.updated_at,
 		       p.key, c.name, c.category,
 		       u.id, u.full_name, u.email, u.avatar_url,
@@ -416,7 +416,7 @@ func (r *PostgresRepository) GetCycleWithIssues(ctx context.Context, workspaceID
 		INNER JOIN columns c ON i.column_id = c.id AND i.workspace_id = c.workspace_id
 		LEFT JOIN users u ON i.assignee_id = u.id
 		LEFT JOIN users rep ON i.reporter_id = rep.id
-		WHERE i.workspace_id = $1 AND i.cycle_id = $2
+		WHERE i.workspace_id = $1 AND i.cycle_id = $2 AND i.archived_at IS NULL
 		ORDER BY c.position ASC, i.position ASC
 	`
 	rows, err := r.pool.Query(ctx, issuesQuery, workspaceID, cycleID)
@@ -605,7 +605,7 @@ func (r *PostgresRepository) UpdateCycleAtomic(ctx context.Context, input Update
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)) FILTER (WHERE col.category = 'completed'), 0)::int AS completed_points
 		FROM issues i
 		LEFT JOIN columns col ON i.column_id = col.id AND i.workspace_id = col.workspace_id
-		WHERE i.workspace_id = $1 AND i.cycle_id = $2
+		WHERE i.workspace_id = $1 AND i.cycle_id = $2 AND i.archived_at IS NULL
 	`
 	var stats domain.CycleStats
 	if err := tx.QueryRow(ctx, statsQuery, input.WorkspaceID, existing.ID).Scan(

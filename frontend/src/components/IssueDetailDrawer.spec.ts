@@ -16,6 +16,9 @@ vi.mock('@/api/issue', async (importOriginal) => {
     ...actual,
     getIssue: vi.fn(),
     updateIssue: vi.fn(),
+    archiveIssue: vi.fn(),
+    restoreIssue: vi.fn(),
+    deleteIssue: vi.fn(),
     createComment: vi.fn(),
     updateComment: vi.fn(),
     deleteComment: vi.fn(),
@@ -220,5 +223,194 @@ describe('IssueDetailDrawer (Phase 4A & 4B)', () => {
     expect(wrapper.find('[data-testid="comment-composer-input"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="edit-comment-btn"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="delete-comment-btn"]').exists()).toBe(false);
+  });
+
+  it('supports archiving with Undo toast, restoring archived issues, and RBAC-gated permanent delete', async () => {
+    const queryClient = new QueryClient();
+    const workspaceStore = useWorkspaceStore();
+    const boardStore = useBoardStore();
+
+    workspaceStore.setCurrentWorkspace({ id: 'ws-1', name: 'Acme', slug: 'acme', role: 'member' });
+    workspaceStore.setCurrentProject({ id: 'proj-1', workspaceId: 'ws-1', name: 'Core', key: 'ENG', description: null });
+    boardStore.hydrateBoard({
+      project: workspaceStore.currentProject!,
+      columns: [{ id: 'col-1', projectId: 'proj-1', name: 'Todo', category: 'unstarted', position: 1000 }],
+      issues: [mockIssue],
+      labels: [],
+    });
+
+    vi.mocked(cycleApi.listCycles).mockResolvedValue([]);
+    vi.mocked(issueApi.getIssue).mockResolvedValue({
+      issue: mockIssue,
+      comments: [],
+      activity_logs: [],
+    });
+    vi.mocked(issueApi.archiveIssue).mockResolvedValue({
+      ...mockIssue,
+      version: 3,
+      archivedAt: '2026-12-07T12:00:00Z',
+    });
+    vi.mocked(issueApi.deleteIssue).mockResolvedValue({
+      message: 'Issue permanently deleted.',
+      issue_id: 'iss-1',
+    });
+
+    const wrapper = mount(IssueDetailDrawer, {
+      props: { issueId: 'iss-1' },
+      global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+    });
+    await flushPromises();
+
+    // Member sees Archive, does NOT see Delete Permanently
+    expect(wrapper.find('[data-testid="drawer-archive-issue-btn"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="drawer-delete-issue-btn"]').exists()).toBe(false);
+
+    await wrapper.find('[data-testid="drawer-archive-issue-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(issueApi.archiveIssue).toHaveBeenCalledWith(
+      'acme',
+      'iss-1',
+      expect.objectContaining({ version: 2 })
+    );
+    expect(boardStore.issuesById['iss-1']).toBeUndefined();
+    expect(wrapper.emitted('close')).toBeTruthy();
+
+    // Owner sees Delete Permanently and can confirm deletion
+    workspaceStore.setCurrentRole('owner');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="drawer-delete-issue-btn"]').exists()).toBe(true);
+
+    await wrapper.find('[data-testid="drawer-delete-issue-btn"]').trigger('click');
+    expect(wrapper.find('[data-testid="drawer-delete-confirm-modal"]').text()).toContain('ENG-1');
+
+    await wrapper.find('[data-testid="drawer-confirm-delete-btn"]').trigger('click');
+    await flushPromises();
+    expect(issueApi.deleteIssue).toHaveBeenCalledWith('acme', 'iss-1', expect.any(String));
+  });
+
+  it('updates story points, due date, and label assignments with OCC version', async () => {
+    const queryClient = new QueryClient();
+    const workspaceStore = useWorkspaceStore();
+    const boardStore = useBoardStore();
+
+    workspaceStore.setCurrentWorkspace({ id: 'ws-1', name: 'Acme', slug: 'acme', role: 'member' });
+    workspaceStore.setCurrentProject({ id: 'proj-1', workspaceId: 'ws-1', name: 'Core', key: 'ENG', description: null });
+    boardStore.hydrateBoard({
+      project: workspaceStore.currentProject!,
+      columns: [{ id: 'col-1', projectId: 'proj-1', name: 'Todo', category: 'unstarted', position: 1000 }],
+      issues: [mockIssue],
+      labels: [
+        { id: 'lbl-1', workspaceId: 'ws-1', name: 'Bug', colorHex: '#ef4444' },
+        { id: 'lbl-2', workspaceId: 'ws-1', name: 'UI', colorHex: '#3b82f6' },
+      ],
+    });
+
+    vi.mocked(cycleApi.listCycles).mockResolvedValue([]);
+    vi.mocked(issueApi.getIssue)
+      .mockResolvedValueOnce({
+        issue: mockIssue,
+        comments: [],
+        activity_logs: [],
+      })
+      .mockResolvedValueOnce({
+        issue: {
+          ...mockIssue,
+          estimatePoints: 5,
+          estimate_points: 5,
+          version: 3,
+        },
+        comments: [],
+        activity_logs: [],
+      })
+      .mockResolvedValueOnce({
+        issue: {
+          ...mockIssue,
+          estimatePoints: 5,
+          dueDate: '2026-12-20',
+          due_date: '2026-12-20',
+          version: 4,
+        },
+        comments: [],
+        activity_logs: [],
+      })
+      .mockResolvedValueOnce({
+        issue: {
+          ...mockIssue,
+          estimatePoints: 5,
+          dueDate: '2026-12-20',
+          labels: [{ id: 'lbl-1', name: 'Bug', colorHex: '#ef4444' }],
+          version: 5,
+        },
+        comments: [],
+        activity_logs: [],
+      });
+    vi.mocked(issueApi.updateIssue)
+      .mockResolvedValueOnce({
+        ...mockIssue,
+        estimatePoints: 5,
+        estimate_points: 5,
+        version: 3,
+      })
+      .mockResolvedValueOnce({
+        ...mockIssue,
+        estimatePoints: 5,
+        dueDate: '2026-12-20',
+        due_date: '2026-12-20',
+        version: 4,
+      })
+      .mockResolvedValueOnce({
+        ...mockIssue,
+        estimatePoints: 5,
+        dueDate: '2026-12-20',
+        labels: [{ id: 'lbl-1', name: 'Bug', colorHex: '#ef4444' }],
+        version: 5,
+      });
+
+    const wrapper = mount(IssueDetailDrawer, {
+      props: { issueId: 'iss-1' },
+      global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+    });
+    await flushPromises();
+
+    const pointsSelect = wrapper.find('#issue-drawer-points');
+    await pointsSelect.setValue('5');
+    await flushPromises();
+    expect(issueApi.updateIssue).toHaveBeenNthCalledWith(
+      1,
+      'acme',
+      'iss-1',
+      expect.objectContaining({
+        version: 2,
+        estimate_points: 5,
+      })
+    );
+
+    const dueInput = wrapper.find('#issue-drawer-due-date');
+    await dueInput.setValue('2026-12-20');
+    await flushPromises();
+    expect(issueApi.updateIssue).toHaveBeenNthCalledWith(
+      2,
+      'acme',
+      'iss-1',
+      expect.objectContaining({
+        version: 3,
+        due_date: '2026-12-20',
+      })
+    );
+
+    const bugBtn = wrapper.findAll('button').find((b) => b.text().trim() === 'Bug');
+    expect(bugBtn).toBeDefined();
+    await bugBtn!.trigger('click');
+    await flushPromises();
+    expect(issueApi.updateIssue).toHaveBeenNthCalledWith(
+      3,
+      'acme',
+      'iss-1',
+      expect.objectContaining({
+        version: 4,
+        label_ids: ['lbl-1'],
+      })
+    );
   });
 });

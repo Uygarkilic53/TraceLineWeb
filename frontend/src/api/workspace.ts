@@ -13,6 +13,7 @@ import type {
   NotificationsResponse,
   AcceptInvitationResult,
   MessageResponse,
+  Label,
 } from '@/types/schema';
 
 export async function createWorkspace(name: string, slug: string): Promise<Workspace> {
@@ -116,4 +117,66 @@ export async function declineWorkspaceInvitation(invitationId: string): Promise<
       method: 'POST',
     }
   );
+}
+
+export async function listLabels(slug: string): Promise<Label[]> {
+  return request<Label[]>(`/api/v1/workspaces/${encodeURIComponent(slug)}/labels`, {
+    method: 'GET',
+  });
+}
+
+export async function createLabel(
+  slug: string,
+  payload: { name: string; color_hex?: string }
+): Promise<Label> {
+  return request<Label>(`/api/v1/workspaces/${encodeURIComponent(slug)}/labels`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLabel(
+  slug: string,
+  labelId: string,
+  payload: { name?: string; color_hex?: string }
+): Promise<Label> {
+  return request<Label>(
+    `/api/v1/workspaces/${encodeURIComponent(slug)}/labels/${encodeURIComponent(labelId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function deleteLabel(slug: string, labelId: string): Promise<void> {
+  await request<void>(
+    `/api/v1/workspaces/${encodeURIComponent(slug)}/labels/${encodeURIComponent(labelId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export async function updateWorkspace(
+  slug: string,
+  payload: { name?: string; logo_url?: string | null; clear_logo?: boolean }
+): Promise<Workspace> {
+  return request<Workspace>(`/api/v1/workspaces/${encodeURIComponent(slug)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function leaveWorkspace(slug: string): Promise<void> {
+  await request<void>(`/api/v1/workspaces/${encodeURIComponent(slug)}/members/me`, {
+    method: 'DELETE',
+  });
+}
+
+export async function deleteWorkspace(slug: string, confirmSlug: string): Promise<void> {
+  await request<void>(`/api/v1/workspaces/${encodeURIComponent(slug)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirm_slug: confirmSlug }),
+  });
 }

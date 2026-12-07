@@ -2,8 +2,14 @@
 import { ref, computed, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
+import { ApiError } from '@/api/client';
 import { getBoard, updateColumnWipLimit } from '@/api/project';
 import { listCycles } from '@/api/cycle';
+import {
+  listArchivedIssues,
+  restoreIssue as apiRestoreIssue,
+  deleteIssue as apiDeleteIssue,
+} from '@/api/issue';
 import { useBoardStore } from '@/stores/boardStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import {
@@ -17,6 +23,7 @@ import AppLayout from '@/layouts/AppLayout.vue';
 import IssueDetailDrawer from '@/components/IssueDetailDrawer.vue';
 import CreateIssueModal from '@/components/CreateIssueModal.vue';
 import CreateWorkspaceModal from '@/components/CreateWorkspaceModal.vue';
+import ProjectSettingsModal from '@/components/ProjectSettingsModal.vue';
 import LoadingSpinner from '@/components/LoadingSpinner.vue';
 import type { Column, CycleWithStats, Issue, Priority } from '@/types/schema';
 import {
@@ -26,9 +33,16 @@ import {
   Layers,
   LayoutGrid,
   List,
+  Archive,
+  ArchiveRestore,
+  Trash2,
   SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
+  ArrowLeft,
+  ShieldAlert,
+  Calendar,
+  Settings,
 } from 'lucide-vue-next';
 
 const COLUMN_PAGE_SIZE = 6;
@@ -44,6 +58,7 @@ const { moveIssue } = useOptimisticMove();
 const selectedIssueId = ref<string | null>(null);
 const isCreateIssueOpen = ref(false);
 const isCreateWorkspaceOpen = ref(false);
+const isProjectSettingsOpen = ref(false);
 const targetColumnId = ref<string | undefined>(undefined);
 
 const draggingIssueId = ref<string | null>(null);
@@ -160,6 +175,79 @@ const cycleNameById = computed<Record<string, string>>(() => {
   }
   return map;
 });
+
+const archivedSearch = ref('');
+const restoringArchivedId = ref<string | null>(null);
+const archivedDeleteTarget = ref<Issue | null>(null);
+const isDeletingArchived = ref(false);
+
+const {
+  data: archivedIssuesData,
+  isLoading: isArchivedLoading,
+  refetch: refetchArchived,
+} = useQuery({
+  queryKey: computed(() => ['archived-issues', slugParam.value, projectIdParam.value]),
+  queryFn: () => listArchivedIssues(slugParam.value, projectIdParam.value),
+  enabled: computed(
+    () => boardStore.viewMode === 'archived' && !!slugParam.value && !!projectIdParam.value
+  ),
+});
+
+const filteredArchivedIssues = computed<Issue[]>(() => {
+  const list = (archivedIssuesData.value || []) as Issue[];
+  const q = archivedSearch.value.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter(
+    (item) =>
+      item.title.toLowerCase().includes(q) ||
+      getIssueKey(item).toLowerCase().includes(q)
+  );
+});
+
+async function handleRestoreArchivedIssue(item: Issue): Promise<void> {
+  const slug = slugParam.value;
+  if (!slug || restoringArchivedId.value) return;
+  const mutId = generateClientMutationId();
+  boardStore.trackMutation(mutId);
+  restoringArchivedId.value = item.id;
+  try {
+    const restored = await apiRestoreIssue(slug, item.id, {
+      version: item.version,
+      client_mutation_id: mutId,
+    });
+    boardStore.upsertIssue(restored);
+    await refetchArchived();
+    void queryClient.invalidateQueries({ queryKey: ['board', slug, projectIdParam.value] });
+    void queryClient.invalidateQueries({ queryKey: ['cycles', slug, projectIdParam.value] });
+    toast.success(`Restored ${getIssueKey(item)}`);
+  } catch (err: unknown) {
+    boardStore.clearMutation(mutId);
+    toast.error(getErrorMessage(err, 'Failed to restore issue'));
+  } finally {
+    restoringArchivedId.value = null;
+  }
+}
+
+async function handleConfirmDeleteArchived(): Promise<void> {
+  const slug = slugParam.value;
+  const target = archivedDeleteTarget.value;
+  if (!slug || !target || isDeletingArchived.value) return;
+  const mutId = generateClientMutationId();
+  boardStore.trackMutation(mutId);
+  isDeletingArchived.value = true;
+  try {
+    await apiDeleteIssue(slug, target.id, mutId);
+    boardStore.removeIssue(target.id);
+    archivedDeleteTarget.value = null;
+    await refetchArchived();
+    toast.success(`Permanently deleted ${getIssueKey(target)}`);
+  } catch (err: unknown) {
+    boardStore.clearMutation(mutId);
+    toast.error(getErrorMessage(err, 'Failed to delete issue'));
+  } finally {
+    isDeletingArchived.value = false;
+  }
+}
 
 watch(
   () => route.query.issue,
@@ -501,6 +589,15 @@ function handleWorkspaceCreated(newSlug: string): void {
   router.push(`/w/${newSlug}`);
 }
 
+function handleProjectDeleted(): void {
+  isProjectSettingsOpen.value = false;
+  if (slugParam.value) {
+    void router.push(`/w/${slugParam.value}`);
+  } else {
+    void router.push('/workspaces');
+  }
+}
+
 function getIssueKey(card: Issue): string {
   if (card.key) return card.key;
   const projectKey = workspaceStore.activeProjectKey || 'ENG';
@@ -538,6 +635,37 @@ function getColumnCategoryDotClass(category: string): string {
       return 'bg-outline';
   }
 }
+
+function getIssuePoints(issue: Issue): number | null {
+  const pts = issue.estimatePoints ?? issue.estimate_points;
+  return typeof pts === 'number' ? pts : null;
+}
+
+function getIssueDueDateRaw(issue: Issue): string | null {
+  const raw = issue.dueDate ?? issue.due_date ?? null;
+  if (!raw) return null;
+  return raw.slice(0, 10);
+}
+
+function isIssueOverdue(issue: Issue): boolean {
+  const isoDate = getIssueDueDateRaw(issue);
+  if (!isoDate) return false;
+  const colId = issue.columnId || issue.column_id || '';
+  const colCategory = boardStore.columnsById[colId]?.category;
+  if (colCategory === 'completed' || colCategory === 'canceled') return false;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return isoDate < todayIso;
+}
+
+function formatShortDueDate(issue: Issue): string {
+  const isoDate = getIssueDueDateRaw(issue);
+  if (!isoDate) return '';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
 </script>
 
 <template>
@@ -562,6 +690,15 @@ function getColumnCategoryDotClass(category: string): string {
       @created="handleWorkspaceCreated"
     />
 
+    <!-- Project Settings Modal -->
+    <ProjectSettingsModal
+      :is-open="isProjectSettingsOpen"
+      :slug="slugParam"
+      :project="workspaceStore.currentProject"
+      @close="isProjectSettingsOpen = false"
+      @deleted="handleProjectDeleted"
+    />
+
     <!-- Main Board Area with Comfortable Framing and No Desktop Overflow -->
     <div class="relative w-full max-w-[1600px] mx-auto pb-8">
       <!-- Loading State -->
@@ -574,18 +711,48 @@ function getColumnCategoryDotClass(category: string): string {
         v-else-if="isError"
         class="min-h-[350px] flex flex-col items-center justify-center gap-3 p-8 rounded-2xl bg-surface-container-low border border-outline-variant/20 max-w-lg mx-auto text-center"
       >
-        <AlertCircle class="w-8 h-8 text-error shrink-0" />
-        <h3 class="text-sm font-semibold text-on-surface">Failed to load board</h3>
+        <ShieldAlert
+          v-if="error instanceof ApiError && (error.status === 403 || error.status === 404)"
+          class="w-8 h-8 text-error shrink-0"
+        />
+        <AlertCircle v-else class="w-8 h-8 text-error shrink-0" />
+        <h3 class="text-sm font-semibold text-on-surface">
+          {{
+            error instanceof ApiError && error.status === 404
+              ? 'Project or workspace not found'
+              : error instanceof ApiError && error.status === 403
+                ? 'Access denied'
+                : 'Failed to load board'
+          }}
+        </h3>
         <p class="text-xs text-on-surface-variant">
-          {{ error instanceof Error ? error.message : 'Unknown network error' }}
+          {{
+            error instanceof ApiError && error.status === 404
+              ? 'The requested project or workspace could not be found.'
+              : error instanceof ApiError && error.status === 403
+                ? 'You do not have permission to view this project.'
+                : error instanceof Error
+                  ? error.message
+                  : 'Unknown network error'
+          }}
         </p>
-        <button
-          @click="refetch()"
-          class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-medium hover:bg-primary/90 transition-colors cursor-pointer"
-        >
-          <RefreshCw class="w-3.5 h-3.5" />
-          <span>Retry</span>
-        </button>
+        <div class="flex items-center gap-2 pt-1">
+          <router-link
+            v-if="error instanceof ApiError && (error.status === 403 || error.status === 404)"
+            to="/workspaces"
+            class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-surface-container-high border border-outline-variant/25 text-xs font-medium text-on-surface hover:bg-surface-container-highest transition-colors"
+          >
+            <ArrowLeft class="w-3.5 h-3.5 shrink-0" />
+            <span>Back to Workspaces</span>
+          </router-link>
+          <button
+            @click="refetch()"
+            class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-medium hover:bg-primary/90 transition-colors cursor-pointer"
+          >
+            <RefreshCw class="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
       </div>
 
       <!-- Empty State: No Workspace Yet (e.g. skipped onboarding) -->
@@ -621,7 +788,20 @@ function getColumnCategoryDotClass(category: string): string {
             <span>{{ filteredListIssues.length }} issues</span>
           </div>
 
-          <div class="inline-flex items-center p-0.5 rounded-lg bg-surface-container border border-outline-variant/20">
+          <div class="flex items-center gap-2">
+            <button
+              v-if="workspaceStore.isOwnerOrAdmin && workspaceStore.currentProject"
+              type="button"
+              data-testid="board-project-settings-btn"
+              @click="isProjectSettingsOpen = true"
+              title="Project settings"
+              aria-label="Project settings"
+              class="p-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high border border-outline-variant/20 text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+            >
+              <Settings class="w-4 h-4 shrink-0" />
+            </button>
+
+            <div class="inline-flex items-center p-0.5 rounded-lg bg-surface-container border border-outline-variant/20">
             <button
               type="button"
               data-testid="view-mode-board"
@@ -650,12 +830,125 @@ function getColumnCategoryDotClass(category: string): string {
               <List class="w-3.5 h-3.5 shrink-0" />
               <span>List</span>
             </button>
+            <button
+              type="button"
+              data-testid="view-mode-archived"
+              @click="boardStore.setViewMode('archived')"
+              :class="[
+                boardStore.viewMode === 'archived'
+                  ? 'bg-primary text-on-primary shadow-sm'
+                  : 'text-on-surface-variant hover:text-on-surface'
+              ]"
+              class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+            >
+              <Archive class="w-3.5 h-3.5 shrink-0" />
+              <span>Archived</span>
+            </button>
+          </div>
+          </div>
+        </div>
+
+        <!-- Archived Issues View -->
+        <div
+          v-if="boardStore.viewMode === 'archived'"
+          data-testid="archived-issues-view"
+          class="rounded-2xl bg-surface-container-lowest border border-outline-variant/20 shadow-sm overflow-hidden"
+        >
+          <div class="px-4 py-3 border-b border-outline-variant/15 bg-surface-container-low/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="flex items-center gap-2 text-xs text-on-surface-variant">
+              <Archive class="w-4 h-4 text-primary shrink-0" />
+              <span class="font-semibold text-on-surface">Archived Issues</span>
+              <span class="font-mono text-[11px] text-outline">({{ filteredArchivedIssues.length }})</span>
+            </div>
+            <input
+              v-model="archivedSearch"
+              type="search"
+              placeholder="Filter archived by key or title..."
+              class="px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant/25 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:border-primary w-full sm:w-64"
+            />
+          </div>
+
+          <div v-if="isArchivedLoading" class="py-12 flex items-center justify-center">
+            <LoadingSpinner size="md" label="Loading archived issues..." />
+          </div>
+
+          <div v-else class="overflow-x-auto">
+            <table data-testid="archived-issues-table" class="w-full text-left text-xs">
+              <thead>
+                <tr class="border-b border-outline-variant/15 text-outline text-[11px] font-mono uppercase tracking-wider bg-surface-container-low/40">
+                  <th class="py-2.5 px-4">Key</th>
+                  <th class="py-2.5 px-4">Title</th>
+                  <th class="py-2.5 px-4">Column</th>
+                  <th class="py-2.5 px-4">Archived</th>
+                  <th class="py-2.5 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-variant/10">
+                <tr
+                  v-for="item in filteredArchivedIssues"
+                  :key="item.id"
+                  class="hover:bg-surface-container-low transition-colors"
+                >
+                  <td
+                    @click="handleOpenIssue(item.id)"
+                    class="py-3 px-4 font-mono font-semibold text-primary whitespace-nowrap cursor-pointer"
+                  >
+                    {{ getIssueKey(item) }}
+                  </td>
+                  <td
+                    @click="handleOpenIssue(item.id)"
+                    class="py-3 px-4 font-medium text-on-surface max-w-md truncate cursor-pointer"
+                  >
+                    {{ item.title }}
+                  </td>
+                  <td class="py-3 px-4 whitespace-nowrap text-on-surface-variant">
+                    {{ getIssueColumnName(item) }}
+                  </td>
+                  <td class="py-3 px-4 whitespace-nowrap font-mono text-[11px] text-outline">
+                    {{ (item.archivedAt || item.archived_at) ? new Date((item.archivedAt || item.archived_at)!).toLocaleDateString() : '—' }}
+                  </td>
+                  <td class="py-3 px-4 whitespace-nowrap text-right">
+                    <div class="inline-flex items-center gap-2">
+                      <button
+                        v-if="workspaceStore.canCreateIssue"
+                        type="button"
+                        :data-testid="`restore-archived-${item.id}`"
+                        :disabled="restoringArchivedId === item.id"
+                        @click="handleRestoreArchivedIssue(item)"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary/15 hover:bg-primary/25 text-primary text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <LoadingSpinner v-if="restoringArchivedId === item.id" size="xs" />
+                        <ArchiveRestore v-else class="w-3.5 h-3.5 shrink-0" />
+                        <span>Restore</span>
+                      </button>
+                      <button
+                        v-if="workspaceStore.isOwnerOrAdmin"
+                        type="button"
+                        :data-testid="`delete-archived-${item.id}`"
+                        @click="archivedDeleteTarget = item"
+                        title="Delete permanently"
+                        :aria-label="`Delete ${getIssueKey(item)} permanently`"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-error/10 hover:bg-error/20 text-error text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        <Trash2 class="w-3.5 h-3.5 shrink-0" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="filteredArchivedIssues.length === 0">
+                  <td colspan="5" class="py-10 text-center text-outline">
+                    No archived issues in this project.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
         <!-- Accessible Issues List / Table View -->
         <div
-          v-if="boardStore.viewMode === 'list'"
+          v-else-if="boardStore.viewMode === 'list'"
           class="rounded-2xl bg-surface-container-lowest border border-outline-variant/20 shadow-sm overflow-x-auto"
         >
           <table data-testid="issues-list-table" class="w-full text-left text-xs">
@@ -665,6 +958,8 @@ function getColumnCategoryDotClass(category: string): string {
                 <th class="py-2.5 px-4">Title</th>
                 <th class="py-2.5 px-4">Status</th>
                 <th class="py-2.5 px-4">Priority</th>
+                <th class="py-2.5 px-4">Points</th>
+                <th class="py-2.5 px-4">Due</th>
                 <th class="py-2.5 px-4">Cycle</th>
                 <th class="py-2.5 px-4">Assignee</th>
               </tr>
@@ -679,8 +974,26 @@ function getColumnCategoryDotClass(category: string): string {
                 <td class="py-3 px-4 font-mono font-semibold text-primary whitespace-nowrap">
                   {{ getIssueKey(card) }}
                 </td>
-                <td class="py-3 px-4 font-medium text-on-surface max-w-md truncate">
-                  {{ card.title }}
+                <td class="py-3 px-4 font-medium text-on-surface max-w-md">
+                  <div class="flex flex-col gap-1">
+                    <span class="truncate">{{ card.title }}</span>
+                    <div
+                      v-if="(card.labels || []).length > 0"
+                      class="flex items-center gap-1 flex-wrap"
+                    >
+                      <span
+                        v-for="lbl in (card.labels || [])"
+                        :key="lbl.id"
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-surface-container-lowest text-on-surface-variant border border-outline-variant/15"
+                      >
+                        <span
+                          class="w-1.5 h-1.5 rounded-full shrink-0"
+                          :style="{ backgroundColor: lbl.colorHex || lbl.color_hex || '#64748b' }"
+                        ></span>
+                        {{ lbl.name }}
+                      </span>
+                    </div>
+                  </div>
                 </td>
                 <td class="py-3 px-4 whitespace-nowrap">
                   <span class="px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant text-[11px]">
@@ -694,6 +1007,26 @@ function getColumnCategoryDotClass(category: string): string {
                   >
                     {{ card.priority }}
                   </span>
+                </td>
+                <td class="py-3 px-4 whitespace-nowrap font-mono text-on-surface-variant">
+                  <span
+                    v-if="getIssuePoints(card) !== null"
+                    class="px-1.5 py-0.5 rounded bg-surface-container text-on-surface text-[11px]"
+                  >
+                    {{ getIssuePoints(card) }} pts
+                  </span>
+                  <span v-else class="text-outline">—</span>
+                </td>
+                <td class="py-3 px-4 whitespace-nowrap font-mono">
+                  <span
+                    v-if="getIssueDueDateRaw(card)"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px]"
+                    :class="isIssueOverdue(card) ? 'bg-error-container/20 text-error' : 'bg-surface-container text-on-surface-variant'"
+                  >
+                    <Calendar class="w-3 h-3 shrink-0" />
+                    {{ formatShortDueDate(card) }}
+                  </span>
+                  <span v-else class="text-outline">—</span>
                 </td>
                 <td class="py-3 px-4 whitespace-nowrap text-on-surface-variant">
                   <span
@@ -889,13 +1222,20 @@ function getColumnCategoryDotClass(category: string): string {
                 class="pointer-events-none absolute -top-1.5 left-1 right-1 h-0.5 rounded-full bg-primary shadow-[0_0_8px_var(--primary)] z-10"
               ></div>
 
-              <!-- Card Top: Ticket Key + Priority Badge -->
+              <!-- Card Top: Ticket Key + Points + Priority Badge -->
               <div class="flex items-center justify-between gap-2 min-w-0">
                 <span class="text-xs font-mono font-semibold text-primary truncate">
                   {{ getIssueKey(card) }}
                 </span>
 
                 <div class="flex items-center gap-1.5 shrink-0">
+                  <span
+                    v-if="getIssuePoints(card) !== null"
+                    class="px-1.5 py-0.2 rounded bg-surface-container-highest text-on-surface-variant text-[10px] font-mono"
+                    :title="`${getIssuePoints(card)} story points`"
+                  >
+                    {{ getIssuePoints(card) }} pts
+                  </span>
                   <span
                     class="px-1.5 py-0.2 rounded border text-[10px] font-mono uppercase tracking-wider"
                     :class="getPriorityBadgeClass(card.priority)"
@@ -910,16 +1250,31 @@ function getColumnCategoryDotClass(category: string): string {
                 {{ card.title }}
               </p>
 
-              <!-- Card Footer: Assignee & Labels -->
-              <div class="flex items-center justify-between pt-1 text-[11px] text-outline min-w-0">
-                <!-- Labels list -->
+              <!-- Card Footer: Labels, Due Date & Assignee -->
+              <div class="flex items-center justify-between gap-2 pt-1 text-[11px] text-outline min-w-0">
+                <!-- Labels & Due Date -->
                 <div class="flex items-center gap-1 flex-wrap min-w-0">
                   <span
                     v-for="lbl in (card.labels || [])"
                     :key="lbl.id"
-                    class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-surface-container-lowest text-on-surface-variant border border-outline-variant/10 truncate max-w-[120px]"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-mono bg-surface-container-lowest text-on-surface-variant border border-outline-variant/15 truncate max-w-[120px]"
                   >
-                    {{ lbl.name }}
+                    <span
+                      class="w-1.5 h-1.5 rounded-full shrink-0"
+                      :style="{ backgroundColor: lbl.colorHex || lbl.color_hex || '#64748b' }"
+                    ></span>
+                    <span class="truncate">{{ lbl.name }}</span>
+                  </span>
+                  <span
+                    v-if="getIssueDueDateRaw(card)"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-mono border shrink-0"
+                    :class="isIssueOverdue(card)
+                      ? 'bg-error-container/20 text-error border-error/30'
+                      : 'bg-surface-container text-on-surface-variant border-outline-variant/15'"
+                    :title="isIssueOverdue(card) ? 'Overdue' : 'Due date'"
+                  >
+                    <Calendar class="w-2.5 h-2.5 shrink-0" />
+                    {{ formatShortDueDate(card) }}
                   </span>
                 </div>
 
@@ -994,6 +1349,56 @@ function getColumnCategoryDotClass(category: string): string {
             </button>
           </div>
         </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Permanent Delete Archived Issue Modal -->
+    <div
+      v-if="archivedDeleteTarget"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Delete Archived Issue Permanently"
+      data-testid="archived-delete-confirm-modal"
+      class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+      @click.self="archivedDeleteTarget = null"
+    >
+      <div class="w-full max-w-md rounded-2xl bg-surface-container-low border border-error/30 shadow-2xl p-6 space-y-4">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-xl bg-error/15 text-error flex items-center justify-center shrink-0">
+            <Trash2 class="w-5 h-5 shrink-0" />
+          </div>
+          <div class="space-y-1">
+            <h3 class="text-sm font-bold text-on-surface">
+              Delete {{ getIssueKey(archivedDeleteTarget) }} permanently?
+            </h3>
+            <p class="text-xs text-on-surface-variant leading-relaxed">
+              This permanently removes <span class="font-mono font-semibold text-on-surface">{{ getIssueKey(archivedDeleteTarget) }}</span>
+              and all of its comments. This action cannot be undone.
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            :disabled="isDeletingArchived"
+            @click="archivedDeleteTarget = null"
+            class="px-3.5 py-2 rounded-lg bg-surface-container-high hover:bg-surface-container-highest text-xs font-medium text-on-surface transition-colors cursor-pointer disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-testid="archived-confirm-delete-btn"
+            :disabled="isDeletingArchived"
+            @click="handleConfirmDeleteArchived"
+            class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-error text-on-error text-xs font-semibold hover:bg-error/90 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <LoadingSpinner v-if="isDeletingArchived" size="xs" />
+            <Trash2 v-else class="w-3.5 h-3.5 shrink-0" />
+            <span>Delete Permanently</span>
+          </button>
         </div>
       </div>
     </div>

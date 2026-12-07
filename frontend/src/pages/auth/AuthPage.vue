@@ -9,6 +9,7 @@ import { TERMS_OF_SERVICE, PRIVACY_POLICY } from '@/terms/legalContent';
 import AuthLayout from '@/layouts/AuthLayout.vue';
 import TracelineIcon from '@/components/TracelineIcon.vue';
 import LoadingSpinner from '@/components/LoadingSpinner.vue';
+import LegalDocumentModal from '@/components/LegalDocumentModal.vue';
 import {
   LogIn,
   UserPlus,
@@ -20,11 +21,14 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  ArrowLeft,
   ArrowRight,
   MailCheck,
   Send,
   KeyRound,
   Check,
+  Sun,
+  Moon,
 } from 'lucide-vue-next';
 
 const route = useRoute();
@@ -205,7 +209,7 @@ async function handleForgotPasswordSubmit(): Promise<void> {
     await authStore.forgotPassword(targetEmail);
     closeForgotPasswordModal();
     toast.success(
-      `Recovery link sent via Maildog sandbox to ${targetEmail}. Please check your inbox.`,
+      `Password reset link sent to ${targetEmail}. Please check your inbox.`,
       { title: 'Password Reset Dispatched' }
     );
   } catch (err: unknown) {
@@ -349,6 +353,29 @@ onUnmounted(() => {
 <template>
   <AuthLayout>
     <main class="w-full flex flex-col items-center justify-center py-8 px-4 select-none relative z-10">
+    <!-- Top Utility Bar -->
+    <div class="w-full max-w-[460px] flex items-center justify-between mb-3 px-1">
+      <router-link
+        to="/"
+        class="inline-flex items-center gap-1.5 text-xs font-medium text-on-surface-variant hover:text-on-surface transition-colors"
+      >
+        <ArrowLeft class="w-3.5 h-3.5 shrink-0" />
+        <span>Back to Home</span>
+      </router-link>
+
+      <button
+        type="button"
+        data-testid="auth-theme-toggle"
+        @click="toggleTheme()"
+        :title="boardStore.currentTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+        :aria-label="boardStore.currentTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+        class="p-1.5 rounded-lg bg-surface-container-low/80 hover:bg-surface-container-high border border-outline-variant/20 text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+      >
+        <Sun v-if="boardStore.currentTheme === 'dark'" class="w-4 h-4 shrink-0" />
+        <Moon v-else class="w-4 h-4 shrink-0" />
+      </button>
+    </div>
+
     <!-- Focused Center Card -->
     <div class="relative w-full max-w-[460px] bg-surface-container-lowest/90 backdrop-blur-xl shadow-2xl rounded-2xl p-7 sm:p-8 transition-all duration-300 border border-outline-variant/20">
       
@@ -593,10 +620,11 @@ onUnmounted(() => {
           :disabled="authStore.isLoading"
           class="w-full bg-primary-container hover:bg-primary text-on-primary-container font-semibold py-2.5 px-4 rounded-xl shadow-lg shadow-primary-container/25 transition-all duration-200 flex items-center justify-center gap-2 text-xs group cursor-pointer mt-2 active:scale-[0.99] disabled:opacity-50"
         >
+          <LoadingSpinner v-if="authStore.isLoading" size="xs" />
           <span id="cta-label">
             {{ currentTab === 'login' ? 'Continue to Traceline' : 'Create Free Workspace' }}
           </span>
-          <ArrowRight id="cta-icon" class="w-4 h-4 shrink-0 group-hover:translate-x-0.5 transition-transform duration-200" />
+          <ArrowRight v-if="!authStore.isLoading" id="cta-icon" class="w-4 h-4 shrink-0 group-hover:translate-x-0.5 transition-transform duration-200" />
         </button>
 
         <!-- Keyboard Shortcut Cue -->
@@ -693,7 +721,7 @@ onUnmounted(() => {
             </div>
             <div>
               <h3 class="text-sm font-semibold text-on-surface">Forgot your password?</h3>
-              <p class="text-[11px] text-on-surface-variant">We'll dispatch a recovery link via Maildog Sandbox</p>
+              <p class="text-[11px] text-on-surface-variant">We'll send a password recovery link to your email address.</p>
             </div>
           </div>
           <button
@@ -746,8 +774,9 @@ onUnmounted(() => {
               :disabled="isForgotLoading"
               class="flex-1 py-2 px-3 rounded-xl bg-primary-container hover:bg-primary text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 shadow-md transition-all disabled:opacity-50"
             >
+              <LoadingSpinner v-if="isForgotLoading" size="xs" />
               <span>Send Reset Link</span>
-              <Send class="w-4 h-4 shrink-0" />
+              <Send v-if="!isForgotLoading" class="w-4 h-4 shrink-0" />
             </button>
           </div>
         </form>
@@ -893,8 +922,9 @@ onUnmounted(() => {
               :disabled="isResetLoading"
               class="flex-1 py-2 px-3 rounded-xl bg-primary-container hover:bg-primary text-on-primary-container text-xs font-semibold flex items-center justify-center gap-1.5 shadow-md transition-all disabled:opacity-50"
             >
+              <LoadingSpinner v-if="isResetLoading" size="xs" />
               <span>Update Password</span>
-              <Check class="w-4 h-4 shrink-0" />
+              <Check v-if="!isResetLoading" class="w-4 h-4 shrink-0" />
             </button>
           </div>
         </form>
@@ -902,82 +932,22 @@ onUnmounted(() => {
     </div>
 
     <!-- 3. Terms of Service Modal -->
-    <div
-      v-if="showTermsModal"
+    <LegalDocumentModal
       id="terms-modal"
-      class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-    >
-      <div class="bg-surface-container-low border border-outline-variant/30 rounded-2xl p-6 max-w-lg w-full shadow-2xl flex flex-col max-h-[85vh]">
-        <div class="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-          <div>
-            <h3 class="text-sm font-bold text-on-surface">{{ TERMS_OF_SERVICE.title }}</h3>
-            <p class="text-[11px] text-on-surface-variant">{{ TERMS_OF_SERVICE.subtitle }}</p>
-          </div>
-          <button
-            type="button"
-            @click="showTermsModal = false"
-            title="Close Terms of Service"
-            aria-label="Close Terms of Service"
-            class="text-outline hover:text-on-surface p-1 cursor-pointer"
-          >
-            <X class="w-5 h-5 shrink-0" />
-          </button>
-        </div>
-        <div class="overflow-y-auto py-4 space-y-4 text-xs text-on-surface-variant pr-2 leading-relaxed">
-          <div v-for="sec in TERMS_OF_SERVICE.sections" :key="sec.title">
-            <h4 class="font-semibold text-on-surface mb-1">{{ sec.title }}</h4>
-            <p>{{ sec.content }}</p>
-          </div>
-        </div>
-        <div class="pt-3 border-t border-outline-variant/20 flex justify-end">
-          <button
-            @click="showTermsModal = false"
-            class="py-2 px-4 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold hover:bg-primary transition-all"
-          >
-            I Understand & Agree
-          </button>
-        </div>
-      </div>
-    </div>
+      :is-open="showTermsModal"
+      :document="TERMS_OF_SERVICE"
+      confirm-label="I Understand & Agree"
+      @close="showTermsModal = false"
+    />
 
     <!-- 4. Privacy Policy Modal -->
-    <div
-      v-if="showPrivacyModal"
+    <LegalDocumentModal
       id="privacy-modal"
-      class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-    >
-      <div class="bg-surface-container-low border border-outline-variant/30 rounded-2xl p-6 max-w-lg w-full shadow-2xl flex flex-col max-h-[85vh]">
-        <div class="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-          <div>
-            <h3 class="text-sm font-bold text-on-surface">{{ PRIVACY_POLICY.title }}</h3>
-            <p class="text-[11px] text-on-surface-variant">{{ PRIVACY_POLICY.subtitle }}</p>
-          </div>
-          <button
-            type="button"
-            @click="showPrivacyModal = false"
-            title="Close Privacy Policy"
-            aria-label="Close Privacy Policy"
-            class="text-outline hover:text-on-surface p-1 cursor-pointer"
-          >
-            <X class="w-5 h-5 shrink-0" />
-          </button>
-        </div>
-        <div class="overflow-y-auto py-4 space-y-4 text-xs text-on-surface-variant pr-2 leading-relaxed">
-          <div v-for="sec in PRIVACY_POLICY.sections" :key="sec.title">
-            <h4 class="font-semibold text-on-surface mb-1">{{ sec.title }}</h4>
-            <p>{{ sec.content }}</p>
-          </div>
-        </div>
-        <div class="pt-3 border-t border-outline-variant/20 flex justify-end">
-          <button
-            @click="showPrivacyModal = false"
-            class="py-2 px-4 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold hover:bg-primary transition-all"
-          >
-            Got It
-          </button>
-        </div>
-      </div>
-    </div>
+      :is-open="showPrivacyModal"
+      :document="PRIVACY_POLICY"
+      confirm-label="Got It"
+      @close="showPrivacyModal = false"
+    />
   </main>
   </AuthLayout>
 </template>

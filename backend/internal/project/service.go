@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"traceline/internal/domain"
 	"traceline/internal/realtime"
 )
+
+var labelHexRegex = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 
 // Service provides business logic for project, column, and board operations.
 type Service struct {
@@ -208,4 +211,280 @@ func (s *Service) UpdateColumnWIPLimit(ctx context.Context, workspaceID, project
 	})
 
 	return updated, nil
+}
+
+// CreateLabelInput holds parameters for creating a workspace label.
+type CreateLabelInput struct {
+	Name     string
+	ColorHex string
+}
+
+// UpdateLabelInput holds parameters for updating a workspace label.
+type UpdateLabelInput struct {
+	Name     *string
+	ColorHex *string
+}
+
+// ListLabels returns all labels scoped to a workspace.
+func (s *Service) ListLabels(ctx context.Context, workspaceID string) ([]*domain.Label, error) {
+	return s.repo.GetWorkspaceLabels(ctx, workspaceID)
+}
+
+// CreateLabel validates and creates a new workspace label.
+func (s *Service) CreateLabel(ctx context.Context, workspaceID string, input CreateLabelInput) (*domain.Label, error) {
+	name := strings.TrimSpace(input.Name)
+	if len(name) < 1 || len(name) > 50 {
+		return nil, fmt.Errorf("%w: label name must be between 1 and 50 characters", domain.ErrInvalidInput)
+	}
+	color := strings.TrimSpace(input.ColorHex)
+	if color == "" {
+		color = "#6B7280"
+	}
+	if !labelHexRegex.MatchString(color) {
+		return nil, fmt.Errorf("%w: color_hex must be a 6-digit hex color like #6B7280", domain.ErrInvalidInput)
+	}
+
+	now := time.Now().UTC()
+	return s.repo.CreateLabel(ctx, &domain.Label{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		Name:        name,
+		ColorHex:    strings.ToUpper(color),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+}
+
+// UpdateLabel validates and updates an existing workspace label.
+func (s *Service) UpdateLabel(ctx context.Context, workspaceID, labelID string, input UpdateLabelInput) (*domain.Label, error) {
+	lid := strings.TrimSpace(labelID)
+	if lid == "" {
+		return nil, fmt.Errorf("%w: label_id is required", domain.ErrInvalidInput)
+	}
+
+	var namePtr *string
+	if input.Name != nil {
+		trimmed := strings.TrimSpace(*input.Name)
+		if len(trimmed) < 1 || len(trimmed) > 50 {
+			return nil, fmt.Errorf("%w: label name must be between 1 and 50 characters", domain.ErrInvalidInput)
+		}
+		namePtr = &trimmed
+	}
+
+	var colorPtr *string
+	if input.ColorHex != nil {
+		trimmed := strings.TrimSpace(*input.ColorHex)
+		if !labelHexRegex.MatchString(trimmed) {
+			return nil, fmt.Errorf("%w: color_hex must be a 6-digit hex color like #6B7280", domain.ErrInvalidInput)
+		}
+		upper := strings.ToUpper(trimmed)
+		colorPtr = &upper
+	}
+
+	if namePtr == nil && colorPtr == nil {
+		return nil, fmt.Errorf("%w: at least one of name or color_hex is required", domain.ErrInvalidInput)
+	}
+
+	return s.repo.UpdateLabel(ctx, workspaceID, lid, namePtr, colorPtr, time.Now().UTC())
+}
+
+// DeleteLabel deletes a workspace label by ID.
+func (s *Service) DeleteLabel(ctx context.Context, workspaceID, labelID string) error {
+	lid := strings.TrimSpace(labelID)
+	if lid == "" {
+		return fmt.Errorf("%w: label_id is required", domain.ErrInvalidInput)
+	}
+	return s.repo.DeleteLabel(ctx, workspaceID, lid)
+}
+
+func isValidColumnCategory(cat string) bool {
+	switch cat {
+	case "backlog", "unstarted", "started", "completed", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+// UpdateProjectInput contains parameters for updating a project.
+type UpdateProjectInput struct {
+	Name             *string
+	Description      *string
+	ClearDescription bool
+}
+
+// UpdateProject updates a project's name and/or description.
+func (s *Service) UpdateProject(ctx context.Context, workspaceID, projectID, actorUserID string, input UpdateProjectInput) (*domain.Project, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: project_id is required", domain.ErrInvalidInput)
+	}
+	var namePtr *string
+	if input.Name != nil {
+		trimmed := strings.TrimSpace(*input.Name)
+		if len(trimmed) < 1 || len(trimmed) > 100 {
+			return nil, fmt.Errorf("%w: project name must be between 1 and 100 characters", domain.ErrInvalidInput)
+		}
+		namePtr = &trimmed
+	}
+	if namePtr == nil && input.Description == nil && !input.ClearDescription {
+		return nil, fmt.Errorf("%w: at least one project field is required", domain.ErrInvalidInput)
+	}
+	return s.repo.UpdateProject(ctx, workspaceID, pid, namePtr, input.Description, input.ClearDescription, actorUserID, time.Now().UTC())
+}
+
+// DeleteProject permanently deletes a project and all nested columns/issues.
+func (s *Service) DeleteProject(ctx context.Context, workspaceID, projectID string) error {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return fmt.Errorf("%w: project_id is required", domain.ErrInvalidInput)
+	}
+	return s.repo.DeleteProject(ctx, workspaceID, pid)
+}
+
+// CreateColumnInput contains parameters to create a new board column.
+type CreateColumnInput struct {
+	Name             string
+	Category         string
+	Position         *float64
+	WipLimit         *int
+	ClientMutationID *string
+}
+
+// CreateColumn creates a column inside a project and broadcasts COLUMN_UPDATED.
+func (s *Service) CreateColumn(ctx context.Context, workspaceID, projectID, actorUserID string, input CreateColumnInput) (*domain.Column, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: project_id is required", domain.ErrInvalidInput)
+	}
+	name := strings.TrimSpace(input.Name)
+	if len(name) < 1 || len(name) > 100 {
+		return nil, fmt.Errorf("%w: column name must be between 1 and 100 characters", domain.ErrInvalidInput)
+	}
+	category := strings.ToLower(strings.TrimSpace(input.Category))
+	if !isValidColumnCategory(category) {
+		return nil, fmt.Errorf("%w: category must be one of backlog, unstarted, started, completed, canceled", domain.ErrInvalidInput)
+	}
+	wipLimit := 0
+	if input.WipLimit != nil {
+		if *input.WipLimit < 0 {
+			return nil, fmt.Errorf("%w: wip_limit must be >= 0", domain.ErrInvalidInput)
+		}
+		wipLimit = *input.WipLimit
+	}
+	pos := 0.0
+	if input.Position != nil {
+		pos = *input.Position
+	}
+
+	now := time.Now().UTC()
+	col := &domain.Column{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		ProjectID:   pid,
+		Name:        name,
+		Category:    category,
+		Position:    pos,
+		WipLimit:    wipLimit,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	created, err := s.repo.CreateColumn(ctx, col, actorUserID)
+	if err != nil {
+		return nil, err
+	}
+	s.publishEvent(ctx, realtime.Event{
+		Event:            realtime.EventColumnUpdated,
+		WorkspaceID:      workspaceID,
+		ProjectID:        created.ProjectID,
+		ActorID:          actorUserID,
+		ClientMutationID: input.ClientMutationID,
+		Timestamp:        time.Now().UTC(),
+		Data: map[string]interface{}{
+			"column": created,
+		},
+	})
+	return created, nil
+}
+
+// UpdateColumnInput contains parameters to update a board column.
+type UpdateColumnInput struct {
+	Name             *string
+	Category         *string
+	Position         *float64
+	WipLimit         *int
+	ClientMutationID *string
+}
+
+// UpdateColumn updates a column's name, category, position, and/or WIP limit and broadcasts COLUMN_UPDATED.
+func (s *Service) UpdateColumn(ctx context.Context, workspaceID, projectID, columnID, actorUserID string, input UpdateColumnInput) (*domain.Column, error) {
+	pid := strings.TrimSpace(projectID)
+	cid := strings.TrimSpace(columnID)
+	if pid == "" || cid == "" {
+		return nil, fmt.Errorf("%w: project_id and column_id are required", domain.ErrInvalidInput)
+	}
+
+	var namePtr *string
+	if input.Name != nil {
+		trimmed := strings.TrimSpace(*input.Name)
+		if len(trimmed) < 1 || len(trimmed) > 100 {
+			return nil, fmt.Errorf("%w: column name must be between 1 and 100 characters", domain.ErrInvalidInput)
+		}
+		namePtr = &trimmed
+	}
+	var catPtr *string
+	if input.Category != nil {
+		trimmed := strings.ToLower(strings.TrimSpace(*input.Category))
+		if !isValidColumnCategory(trimmed) {
+			return nil, fmt.Errorf("%w: category must be one of backlog, unstarted, started, completed, canceled", domain.ErrInvalidInput)
+		}
+		catPtr = &trimmed
+	}
+	if input.WipLimit != nil && *input.WipLimit < 0 {
+		return nil, fmt.Errorf("%w: wip_limit must be >= 0", domain.ErrInvalidInput)
+	}
+	if namePtr == nil && catPtr == nil && input.Position == nil && input.WipLimit == nil {
+		return nil, fmt.Errorf("%w: at least one column field is required", domain.ErrInvalidInput)
+	}
+
+	updated, err := s.repo.UpdateColumn(ctx, workspaceID, pid, cid, namePtr, catPtr, input.Position, input.WipLimit, actorUserID, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	s.publishEvent(ctx, realtime.Event{
+		Event:            realtime.EventColumnUpdated,
+		WorkspaceID:      workspaceID,
+		ProjectID:        updated.ProjectID,
+		ActorID:          actorUserID,
+		ClientMutationID: input.ClientMutationID,
+		Timestamp:        time.Now().UTC(),
+		Data: map[string]interface{}{
+			"column": updated,
+		},
+	})
+	return updated, nil
+}
+
+// DeleteColumn deletes an empty column (fails with ErrColumnNotEmpty if any issue remains) and broadcasts COLUMN_DELETED.
+func (s *Service) DeleteColumn(ctx context.Context, workspaceID, projectID, columnID, actorUserID string, clientMutationID *string) error {
+	pid := strings.TrimSpace(projectID)
+	cid := strings.TrimSpace(columnID)
+	if pid == "" || cid == "" {
+		return fmt.Errorf("%w: project_id and column_id are required", domain.ErrInvalidInput)
+	}
+	if err := s.repo.DeleteColumn(ctx, workspaceID, pid, cid, actorUserID, time.Now().UTC()); err != nil {
+		return err
+	}
+	s.publishEvent(ctx, realtime.Event{
+		Event:            realtime.EventColumnDeleted,
+		WorkspaceID:      workspaceID,
+		ProjectID:        pid,
+		ActorID:          actorUserID,
+		ClientMutationID: clientMutationID,
+		Timestamp:        time.Now().UTC(),
+		Data: map[string]interface{}{
+			"column_id": cid,
+		},
+	})
+	return nil
 }

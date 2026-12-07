@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,10 +40,16 @@ type UpdateIssueRepoInput struct {
 	AssigneeID     *string
 	SetCycleID     bool
 	CycleID        *string
-	ColumnID       *string
-	Version        int
-	ActorUserID    string
-	Now            time.Time
+	ColumnID          *string
+	SetDueDate        bool
+	DueDate           *time.Time
+	SetEstimatePoints bool
+	EstimatePoints    *int
+	SetLabelIDs       bool
+	LabelIDs          []string
+	Version           int
+	ActorUserID       string
+	Now               time.Time
 }
 
 // Repository defines data access operations for issues, comments, and issue activity logs.
@@ -58,6 +65,10 @@ type Repository interface {
 	DeleteComment(ctx context.Context, workspaceID, issueID, commentID, actorUserID, actorRole string) (string, error)
 	MoveIssueAtomic(ctx context.Context, input MoveIssueRepoInput) (*domain.MoveIssueResult, error)
 	UpdateIssueAtomic(ctx context.Context, input UpdateIssueRepoInput) (*domain.IssueDetail, error)
+	ListArchivedIssues(ctx context.Context, workspaceID, projectID, query string, limit, offset int) ([]*domain.IssueDetail, error)
+	ArchiveIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, now time.Time) (*domain.IssueDetail, error)
+	RestoreIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, columnID *string, now time.Time) (*domain.IssueDetail, error)
+	DeleteIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, now time.Time) (*domain.DeletedIssueInfo, error)
 }
 
 // MemoryRepository provides in-memory issue store for unit testing.
@@ -68,6 +79,7 @@ type MemoryRepository struct {
 	members      map[string]bool           // key: wsID:userID
 	users        map[string]*domain.UserSummary
 	projects     map[string]*domain.Project
+	labels       map[string]*domain.Label
 	issues       map[string]*domain.IssueDetail
 	comments     map[string]*domain.Comment
 	activityLogs []*domain.ActivityLog
@@ -81,10 +93,18 @@ func NewMemoryRepository() *MemoryRepository {
 		members:      make(map[string]bool),
 		users:        make(map[string]*domain.UserSummary),
 		projects:     make(map[string]*domain.Project),
+		labels:       make(map[string]*domain.Label),
 		issues:       make(map[string]*domain.IssueDetail),
 		comments:     make(map[string]*domain.Comment),
 		activityLogs: make([]*domain.ActivityLog, 0),
 	}
+}
+
+func (m *MemoryRepository) SetLabel(l *domain.Label) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cpy := *l
+	m.labels[l.ID] = &cpy
 }
 
 func (m *MemoryRepository) SetUser(u *domain.UserSummary) {
@@ -159,13 +179,29 @@ func (m *MemoryRepository) CreateIssueAtomic(ctx context.Context, iss *domain.Is
 		}
 	}
 
+	var resolvedLabels []*domain.LabelSummary
+	for _, lid := range iss.LabelIDs {
+		lbl, ok := m.labels[lid]
+		if !ok || lbl.WorkspaceID != iss.WorkspaceID {
+			return "", 0, 0, fmt.Errorf("%w: label %s does not exist in this workspace", domain.ErrInvalidInput, lid)
+		}
+		resolvedLabels = append(resolvedLabels, &domain.LabelSummary{
+			ID:       lbl.ID,
+			Name:     lbl.Name,
+			ColorHex: lbl.ColorHex,
+		})
+	}
+	if resolvedLabels == nil {
+		resolvedLabels = []*domain.LabelSummary{}
+	}
+
 	p.IssueSeq++
 	newSeq := p.IssueSeq
 	iss.Number = newSeq
 
 	var maxPos float64
 	for _, existing := range m.issues {
-		if existing.WorkspaceID == iss.WorkspaceID && existing.ProjectID == iss.ProjectID && existing.ColumnID == iss.ColumnID {
+		if existing.WorkspaceID == iss.WorkspaceID && existing.ProjectID == iss.ProjectID && existing.ColumnID == iss.ColumnID && existing.ArchivedAt == nil {
 			if existing.Position > maxPos {
 				maxPos = existing.Position
 			}
@@ -203,7 +239,7 @@ func (m *MemoryRepository) CreateIssueAtomic(ctx context.Context, iss *domain.Is
 		UpdatedAt:      iss.UpdatedAt,
 		ColumnName:     colName,
 		ColumnCategory: colCat,
-		Labels:         []*domain.LabelSummary{},
+		Labels:         resolvedLabels,
 	}
 	m.issues[iss.ID] = detail
 
@@ -353,6 +389,9 @@ func (m *MemoryRepository) MoveIssueAtomic(ctx context.Context, input MoveIssueR
 	if !ok || existing.WorkspaceID != input.WorkspaceID {
 		return nil, domain.ErrNotFound
 	}
+	if existing.ArchivedAt != nil {
+		return nil, fmt.Errorf("%w: cannot move an archived issue; restore it first", domain.ErrInvalidInput)
+	}
 
 	toCol, ok := m.columns[input.TargetColumnID]
 	if !ok || toCol.WorkspaceID != input.WorkspaceID || toCol.ProjectID != existing.ProjectID {
@@ -362,7 +401,7 @@ func (m *MemoryRepository) MoveIssueAtomic(ctx context.Context, input MoveIssueR
 	if input.TargetColumnID != existing.ColumnID && toCol.WipLimit > 0 {
 		count := 0
 		for _, iss := range m.issues {
-			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == input.TargetColumnID {
+			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == input.TargetColumnID && iss.ArchivedAt == nil {
 				count++
 			}
 		}
@@ -393,7 +432,7 @@ func (m *MemoryRepository) MoveIssueAtomic(ctx context.Context, input MoveIssueR
 
 	var colIssues []*domain.IssueDetail
 	for _, iss := range m.issues {
-		if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == toCol.ID {
+		if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == toCol.ID && iss.ArchivedAt == nil {
 			colIssues = append(colIssues, iss)
 		}
 	}
@@ -475,7 +514,7 @@ func (m *MemoryRepository) UpdateIssueAtomic(ctx context.Context, input UpdateIs
 		if col.WipLimit > 0 {
 			count := 0
 			for _, iss := range m.issues {
-				if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID {
+				if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil {
 					count++
 				}
 			}
@@ -489,7 +528,7 @@ func (m *MemoryRepository) UpdateIssueAtomic(ctx context.Context, input UpdateIs
 		}
 		var maxPos float64
 		for _, iss := range m.issues {
-			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.Position > maxPos {
+			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil && iss.Position > maxPos {
 				maxPos = iss.Position
 			}
 		}
@@ -535,6 +574,37 @@ func (m *MemoryRepository) UpdateIssueAtomic(ctx context.Context, input UpdateIs
 		existing.ColumnCategory = targetCol.Category
 		existing.Position = newPos
 	}
+	if input.SetDueDate {
+		if input.DueDate != nil {
+			t := *input.DueDate
+			existing.DueDate = &t
+		} else {
+			existing.DueDate = nil
+		}
+	}
+	if input.SetEstimatePoints {
+		if input.EstimatePoints != nil {
+			v := *input.EstimatePoints
+			existing.EstimatePoints = &v
+		} else {
+			existing.EstimatePoints = nil
+		}
+	}
+	if input.SetLabelIDs {
+		nextLabels := make([]*domain.LabelSummary, 0, len(input.LabelIDs))
+		for _, lid := range input.LabelIDs {
+			lbl, ok := m.labels[lid]
+			if !ok || lbl.WorkspaceID != input.WorkspaceID {
+				return nil, fmt.Errorf("%w: label %s does not exist in this workspace", domain.ErrInvalidInput, lid)
+			}
+			nextLabels = append(nextLabels, &domain.LabelSummary{
+				ID:       lbl.ID,
+				Name:     lbl.Name,
+				ColorHex: lbl.ColorHex,
+			})
+		}
+		existing.Labels = nextLabels
+	}
 	existing.Version++
 	existing.UpdatedAt = input.Now
 
@@ -551,6 +621,193 @@ func (m *MemoryRepository) UpdateIssueAtomic(ctx context.Context, input UpdateIs
 	m.activityLogs = append(m.activityLogs, logs...)
 
 	return copyIssueDetail(existing), nil
+}
+
+func (m *MemoryRepository) ListArchivedIssues(ctx context.Context, workspaceID, projectID, query string, limit, offset int) ([]*domain.IssueDetail, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	p, ok := m.projects[projectID]
+	if !ok || p.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	var archived []*domain.IssueDetail
+	for _, iss := range m.issues {
+		if iss.WorkspaceID != workspaceID || iss.ProjectID != projectID || iss.ArchivedAt == nil {
+			continue
+		}
+		if q != "" {
+			if !strings.Contains(strings.ToLower(iss.Title), q) && !strings.Contains(strings.ToLower(iss.Key), q) {
+				continue
+			}
+		}
+		archived = append(archived, copyIssueDetail(iss))
+	}
+	sort.Slice(archived, func(i, j int) bool {
+		if archived[i].ArchivedAt.Equal(*archived[j].ArchivedAt) {
+			return archived[i].ID < archived[j].ID
+		}
+		return archived[i].ArchivedAt.After(*archived[j].ArchivedAt)
+	})
+	if offset >= len(archived) {
+		return []*domain.IssueDetail{}, nil
+	}
+	end := len(archived)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return archived[offset:end], nil
+}
+
+func (m *MemoryRepository) ArchiveIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, now time.Time) (*domain.IssueDetail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, ok := m.issues[issueID]
+	if !ok || existing.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+	if existing.Version != version {
+		return nil, &domain.ConflictError{CurrentIssue: copyIssueDetail(existing)}
+	}
+	if existing.ArchivedAt == nil {
+		t := now.UTC()
+		existing.ArchivedAt = &t
+		existing.Version++
+		existing.UpdatedAt = now
+		m.activityLogs = append(m.activityLogs, newIssueActivityLog(
+			workspaceID, existing.ID, actorID,
+			"ISSUE_ARCHIVED",
+			fmt.Sprintf("Archived %s", existing.Key),
+			map[string]interface{}{"issue_key": existing.Key, "project_id": existing.ProjectID},
+			now,
+		))
+	}
+	return copyIssueDetail(existing), nil
+}
+
+func (m *MemoryRepository) RestoreIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, columnID *string, now time.Time) (*domain.IssueDetail, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, ok := m.issues[issueID]
+	if !ok || existing.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+
+	targetColID := existing.ColumnID
+	if columnID != nil && strings.TrimSpace(*columnID) != "" {
+		targetColID = strings.TrimSpace(*columnID)
+	}
+	col, ok := m.columns[targetColID]
+	if !ok || col.WorkspaceID != workspaceID || col.ProjectID != existing.ProjectID {
+		return nil, fmt.Errorf("%w: target column does not exist in this project", domain.ErrInvalidInput)
+	}
+
+	if existing.Version != version {
+		return nil, &domain.ConflictError{CurrentIssue: copyIssueDetail(existing)}
+	}
+
+	if existing.ArchivedAt != nil || targetColID != existing.ColumnID {
+		if col.WipLimit > 0 {
+			count := 0
+			for _, iss := range m.issues {
+				if iss.WorkspaceID == workspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil && iss.ID != existing.ID {
+					count++
+				}
+			}
+			if _, err := domain.CheckWIPLimit(count, col.WipLimit, domain.WIPPolicyStrict); err != nil {
+				return nil, &domain.WIPLimitError{
+					ColumnID:   col.ID,
+					ColumnName: col.Name,
+					WIPLimit:   col.WipLimit,
+				}
+			}
+		}
+	}
+
+	if targetColID != existing.ColumnID {
+		var maxPos float64
+		for _, iss := range m.issues {
+			if iss.WorkspaceID == workspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil && iss.Position > maxPos {
+				maxPos = iss.Position
+			}
+		}
+		existing.ColumnID = col.ID
+		existing.ColumnName = col.Name
+		existing.ColumnCategory = col.Category
+		existing.Position = maxPos + domain.InitialPositionOffset
+	}
+
+	if existing.ArchivedAt != nil {
+		existing.ArchivedAt = nil
+		existing.Version++
+		existing.UpdatedAt = now
+		m.activityLogs = append(m.activityLogs, newIssueActivityLog(
+			workspaceID, existing.ID, actorID,
+			"ISSUE_RESTORED",
+			fmt.Sprintf("Restored %s to %s", existing.Key, col.Name),
+			map[string]interface{}{"issue_key": existing.Key, "column_id": col.ID, "column_name": col.Name, "project_id": existing.ProjectID},
+			now,
+		))
+	}
+
+	return copyIssueDetail(existing), nil
+}
+
+func (m *MemoryRepository) DeleteIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, now time.Time) (*domain.DeletedIssueInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, ok := m.issues[issueID]
+	if !ok || existing.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+
+	info := &domain.DeletedIssueInfo{
+		IssueID:     existing.ID,
+		WorkspaceID: existing.WorkspaceID,
+		ProjectID:   existing.ProjectID,
+		ColumnID:    existing.ColumnID,
+		Key:         existing.Key,
+		Title:       existing.Title,
+	}
+
+	var actorPtr *string
+	if strings.TrimSpace(actorID) != "" {
+		a := strings.TrimSpace(actorID)
+		actorPtr = &a
+	}
+	entID := existing.ID
+	body := fmt.Sprintf("Permanently deleted %s (%s)", existing.Key, existing.Title)
+	m.activityLogs = append(m.activityLogs, &domain.ActivityLog{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		IssueID:     nil,
+		EntityType:  "issue",
+		EntityID:    &entID,
+		ActorID:     actorPtr,
+		ActionType:  "ISSUE_DELETED",
+		Body:        &body,
+		Metadata: map[string]interface{}{
+			"key":        existing.Key,
+			"issue_key":  existing.Key,
+			"title":      existing.Title,
+			"project_id": existing.ProjectID,
+			"column_id":  existing.ColumnID,
+		},
+		CreatedAt: now,
+	})
+
+	delete(m.issues, issueID)
+	for cid, c := range m.comments {
+		if c.WorkspaceID == workspaceID && c.IssueID == issueID {
+			delete(m.comments, cid)
+		}
+	}
+	return info, nil
 }
 
 // PostgresRepository handles PostgreSQL operations for issues.
@@ -641,7 +898,7 @@ func (r *PostgresRepository) CreateIssueAtomic(ctx context.Context, iss *domain.
 	posQuery := `
 		SELECT COALESCE(MAX(position), 0) + 1000.0
 		FROM issues
-		WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3
+		WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL
 	`
 	var newPos float64
 	err = tx.QueryRow(ctx, posQuery, iss.WorkspaceID, iss.ProjectID, iss.ColumnID).Scan(&newPos)
@@ -654,16 +911,32 @@ func (r *PostgresRepository) CreateIssueAtomic(ctx context.Context, iss *domain.
 
 	// 3. Insert issue
 	issueInsert := `
-		INSERT INTO issues (id, workspace_id, project_id, column_id, cycle_id, number, title, description, priority, assignee_id, reporter_id, position, version, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14)
+		INSERT INTO issues (id, workspace_id, project_id, column_id, cycle_id, number, title, description, priority, assignee_id, reporter_id, position, version, due_date, estimate_points, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15, $16)
 	`
 	_, err = tx.Exec(ctx, issueInsert,
 		iss.ID, iss.WorkspaceID, iss.ProjectID, iss.ColumnID, iss.CycleID,
 		iss.Number, iss.Title, iss.Description, iss.Priority, iss.AssigneeID, iss.ReporterID,
-		iss.Position, iss.CreatedAt, iss.UpdatedAt,
+		iss.Position, iss.DueDate, iss.EstimatePoints, iss.CreatedAt, iss.UpdatedAt,
 	)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("insert issue: %w", err)
+	}
+
+	if len(iss.LabelIDs) > 0 {
+		var validCount int
+		err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM labels WHERE workspace_id = $1 AND id = ANY($2::uuid[])`, iss.WorkspaceID, iss.LabelIDs).Scan(&validCount)
+		if err != nil {
+			return "", 0, 0, fmt.Errorf("validate labels: %w", err)
+		}
+		if validCount != len(iss.LabelIDs) {
+			return "", 0, 0, fmt.Errorf("%w: one or more labels do not exist in this workspace", domain.ErrInvalidInput)
+		}
+		for _, lid := range iss.LabelIDs {
+			if _, err = tx.Exec(ctx, `INSERT INTO issue_labels (workspace_id, issue_id, label_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, iss.WorkspaceID, iss.ID, lid); err != nil {
+				return "", 0, 0, fmt.Errorf("insert issue label: %w", err)
+			}
+		}
 	}
 
 	// 4. Insert activity log
@@ -705,8 +978,8 @@ type dbQueryer interface {
 func (r *PostgresRepository) getIssueByID(ctx context.Context, q dbQueryer, workspaceID, issueID string) (*domain.IssueDetail, error) {
 	query := `
 		SELECT i.id, i.workspace_id, i.project_id, i.column_id, i.cycle_id, i.number,
-		       i.title, i.description, i.priority, i.assignee_id, i.reporter_id,
-		       i.position, i.version, i.due_date, i.estimate_points, i.created_at, i.updated_at,
+		       i.title, i.description, i.priority, i.assignee_id, COALESCE(i.reporter_id::text, ''),
+		       i.position, i.version, i.due_date, i.estimate_points, i.archived_at, i.created_at, i.updated_at,
 		       p.key, c.name, c.category,
 		       u.id, u.full_name, u.email, u.avatar_url,
 		       rep.id, rep.full_name, rep.email, rep.avatar_url
@@ -726,7 +999,7 @@ func (r *PostgresRepository) getIssueByID(ctx context.Context, q dbQueryer, work
 	err := q.QueryRow(ctx, query, issueID, workspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.ProjectID, &d.ColumnID, &d.CycleID, &d.Number,
 		&d.Title, &d.Description, &d.Priority, &d.AssigneeID, &d.ReporterID,
-		&d.Position, &d.Version, &d.DueDate, &d.EstimatePoints, &d.CreatedAt, &d.UpdatedAt,
+		&d.Position, &d.Version, &d.DueDate, &d.EstimatePoints, &d.ArchivedAt, &d.CreatedAt, &d.UpdatedAt,
 		&projKey, &colName, &colCat,
 		&uID, &uName, &uEmail, &uAvatar,
 		&rID, &rName, &rEmail, &rAvatar,
@@ -792,21 +1065,25 @@ func (r *PostgresRepository) MoveIssueAtomic(ctx context.Context, input MoveIssu
 	var (
 		projID, oldColID, projKey, oldColName string
 		issueNum                              int
+		archivedAt                            *time.Time
 	)
 	existingQuery := `
-		SELECT i.project_id, i.column_id, i.number, p.key, c.name
+		SELECT i.project_id, i.column_id, i.number, i.archived_at, p.key, c.name
 		FROM issues i
 		INNER JOIN projects p ON i.project_id = p.id AND i.workspace_id = p.workspace_id
 		INNER JOIN columns c ON i.column_id = c.id AND i.workspace_id = c.workspace_id
 		WHERE i.id = $1 AND i.workspace_id = $2
 		FOR UPDATE OF i
 	`
-	err = tx.QueryRow(ctx, existingQuery, input.IssueID, input.WorkspaceID).Scan(&projID, &oldColID, &issueNum, &projKey, &oldColName)
+	err = tx.QueryRow(ctx, existingQuery, input.IssueID, input.WorkspaceID).Scan(&projID, &oldColID, &issueNum, &archivedAt, &projKey, &oldColName)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("fetch issue: %w", err)
+	}
+	if archivedAt != nil {
+		return nil, fmt.Errorf("%w: cannot move an archived issue; restore it first", domain.ErrInvalidInput)
 	}
 
 	// 2. Verify target column belongs to (workspace_id, project_id) and lock row for WIP check
@@ -832,7 +1109,7 @@ func (r *PostgresRepository) MoveIssueAtomic(ctx context.Context, input MoveIssu
 		countQuery := `
 			SELECT COUNT(*)
 			FROM issues
-			WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3
+			WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL
 		`
 		if err := tx.QueryRow(ctx, countQuery, input.WorkspaceID, projID, input.TargetColumnID).Scan(&count); err != nil {
 			return nil, fmt.Errorf("count column issues: %w", err)
@@ -870,7 +1147,7 @@ func (r *PostgresRepository) MoveIssueAtomic(ctx context.Context, input MoveIssu
 	listQuery := `
 		SELECT id, position, version
 		FROM issues
-		WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3
+		WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL
 		ORDER BY position ASC, id ASC
 		FOR UPDATE
 	`
@@ -962,12 +1239,14 @@ func (r *PostgresRepository) UpdateIssueAtomic(ctx context.Context, input Update
 		projID, oldColID, oldColName, projKey string
 		oldTitle, oldPriority                 string
 		oldDesc, oldAssigneeID, oldCycleID    *string
+		oldDueDate                            *time.Time
+		oldEstimatePoints                     *int
 		oldPos                                float64
 		issueNum                              int
 	)
 	existingQuery := `
 		SELECT i.project_id, i.column_id, i.cycle_id, i.number, i.title, i.description,
-		       i.priority, i.assignee_id, i.position,
+		       i.priority, i.assignee_id, i.position, i.due_date, i.estimate_points,
 		       p.key, c.name
 		FROM issues i
 		INNER JOIN projects p ON i.project_id = p.id AND i.workspace_id = p.workspace_id
@@ -977,7 +1256,7 @@ func (r *PostgresRepository) UpdateIssueAtomic(ctx context.Context, input Update
 	`
 	err = tx.QueryRow(ctx, existingQuery, input.IssueID, input.WorkspaceID).Scan(
 		&projID, &oldColID, &oldCycleID, &issueNum, &oldTitle, &oldDesc,
-		&oldPriority, &oldAssigneeID, &oldPos,
+		&oldPriority, &oldAssigneeID, &oldPos, &oldDueDate, &oldEstimatePoints,
 		&projKey, &oldColName,
 	)
 	if err != nil {
@@ -1041,7 +1320,7 @@ func (r *PostgresRepository) UpdateIssueAtomic(ctx context.Context, input Update
 			countQuery := `
 				SELECT COUNT(*)
 				FROM issues
-				WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3
+				WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL
 			`
 			if err := tx.QueryRow(ctx, countQuery, input.WorkspaceID, projID, *input.ColumnID).Scan(&count); err != nil {
 				return nil, fmt.Errorf("count column issues: %w", err)
@@ -1058,7 +1337,7 @@ func (r *PostgresRepository) UpdateIssueAtomic(ctx context.Context, input Update
 		posQuery := `
 			SELECT COALESCE(MAX(position), 0) + 1000.0
 			FROM issues
-			WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3
+			WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL
 		`
 		if err := tx.QueryRow(ctx, posQuery, input.WorkspaceID, projID, *input.ColumnID).Scan(&newPos); err != nil {
 			return nil, fmt.Errorf("compute target position: %w", err)
@@ -1086,19 +1365,38 @@ func (r *PostgresRepository) UpdateIssueAtomic(ctx context.Context, input Update
 	if input.SetCycleID {
 		newCycleID = input.CycleID
 	}
+	newDueDate := oldDueDate
+	if input.SetDueDate {
+		newDueDate = input.DueDate
+	}
+	newEstimatePoints := oldEstimatePoints
+	if input.SetEstimatePoints {
+		newEstimatePoints = input.EstimatePoints
+	}
+
+	if input.SetLabelIDs && len(input.LabelIDs) > 0 {
+		var validCount int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM labels WHERE workspace_id = $1 AND id = ANY($2::uuid[])`, input.WorkspaceID, input.LabelIDs).Scan(&validCount); err != nil {
+			return nil, fmt.Errorf("validate labels: %w", err)
+		}
+		if validCount != len(input.LabelIDs) {
+			return nil, fmt.Errorf("%w: one or more labels do not exist in this workspace", domain.ErrInvalidInput)
+		}
+	}
 
 	// 4. Apply OCC update
 	occQuery := `
 		UPDATE issues
 		SET title = $1, description = $2, priority = $3, assignee_id = $4,
-		    cycle_id = $5, column_id = $6, position = $7, version = version + 1, updated_at = NOW()
-		WHERE id = $8 AND workspace_id = $9 AND version = $10
+		    cycle_id = $5, column_id = $6, position = $7, due_date = $8, estimate_points = $9,
+		    version = version + 1, updated_at = NOW()
+		WHERE id = $10 AND workspace_id = $11 AND version = $12
 		RETURNING version
 	`
 	var updatedVersion int
 	err = tx.QueryRow(ctx, occQuery,
 		newTitle, newDesc, newPriority, newAssigneeID,
-		newCycleID, newColID, newPos,
+		newCycleID, newColID, newPos, newDueDate, newEstimatePoints,
 		input.IssueID, input.WorkspaceID, input.Version,
 	).Scan(&updatedVersion)
 	if err != nil {
@@ -1110,6 +1408,17 @@ func (r *PostgresRepository) UpdateIssueAtomic(ctx context.Context, input Update
 			return nil, &domain.ConflictError{CurrentIssue: latest}
 		}
 		return nil, fmt.Errorf("update issue occ: %w", err)
+	}
+
+	if input.SetLabelIDs {
+		if _, err := tx.Exec(ctx, `DELETE FROM issue_labels WHERE workspace_id = $1 AND issue_id = $2`, input.WorkspaceID, input.IssueID); err != nil {
+			return nil, fmt.Errorf("clear issue labels: %w", err)
+		}
+		for _, lid := range input.LabelIDs {
+			if _, err := tx.Exec(ctx, `INSERT INTO issue_labels (workspace_id, issue_id, label_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, input.WorkspaceID, input.IssueID, lid); err != nil {
+				return nil, fmt.Errorf("insert issue label: %w", err)
+			}
+		}
 	}
 
 	// 5. Log meaningful field changes inside the same tx
@@ -1405,6 +1714,379 @@ func (r *PostgresRepository) DeleteComment(ctx context.Context, workspaceID, iss
 	return projectID, nil
 }
 
+func (r *PostgresRepository) ListArchivedIssues(ctx context.Context, workspaceID, projectID, query string, limit, offset int) ([]*domain.IssueDetail, error) {
+	var projExists int
+	err := r.pool.QueryRow(ctx, `SELECT 1 FROM projects WHERE id = $1 AND workspace_id = $2`, projectID, workspaceID).Scan(&projExists)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("check project: %w", err)
+	}
+
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	sqlQuery := `
+		SELECT i.id, i.workspace_id, i.project_id, i.column_id, i.cycle_id, i.number,
+		       i.title, i.description, i.priority, i.assignee_id, COALESCE(i.reporter_id::text, ''),
+		       i.position, i.version, i.due_date, i.estimate_points, i.archived_at, i.created_at, i.updated_at,
+		       p.key, c.name, c.category,
+		       u.id, u.full_name, u.email, u.avatar_url,
+		       rep.id, rep.full_name, rep.email, rep.avatar_url
+		FROM issues i
+		INNER JOIN projects p ON i.project_id = p.id AND i.workspace_id = p.workspace_id
+		INNER JOIN columns c ON i.column_id = c.id AND i.workspace_id = c.workspace_id
+		LEFT JOIN users u ON i.assignee_id = u.id
+		LEFT JOIN users rep ON i.reporter_id = rep.id
+		WHERE i.workspace_id = $1 AND i.project_id = $2 AND i.archived_at IS NOT NULL
+	`
+	args := []interface{}{workspaceID, projectID}
+	argIdx := 3
+	if q := strings.TrimSpace(query); q != "" {
+		sqlQuery += fmt.Sprintf(` AND (i.title ILIKE $%d OR (p.key || '-' || i.number::text) ILIKE $%d)`, argIdx, argIdx)
+		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+	sqlQuery += fmt.Sprintf(` ORDER BY i.archived_at DESC, i.id ASC LIMIT $%d OFFSET $%d`, argIdx, argIdx+1)
+	args = append(args, limit, offset)
+
+	rows, err := r.pool.Query(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query archived issues: %w", err)
+	}
+	defer rows.Close()
+
+	var issues []*domain.IssueDetail
+	issueMap := make(map[string]*domain.IssueDetail)
+	for rows.Next() {
+		var (
+			d                           domain.IssueDetail
+			projKey, colName, colCat    string
+			uID, uName, uEmail, uAvatar *string
+			rID, rName, rEmail, rAvatar *string
+		)
+		if err := rows.Scan(
+			&d.ID, &d.WorkspaceID, &d.ProjectID, &d.ColumnID, &d.CycleID, &d.Number,
+			&d.Title, &d.Description, &d.Priority, &d.AssigneeID, &d.ReporterID,
+			&d.Position, &d.Version, &d.DueDate, &d.EstimatePoints, &d.ArchivedAt, &d.CreatedAt, &d.UpdatedAt,
+			&projKey, &colName, &colCat,
+			&uID, &uName, &uEmail, &uAvatar,
+			&rID, &rName, &rEmail, &rAvatar,
+		); err != nil {
+			return nil, fmt.Errorf("scan archived issue: %w", err)
+		}
+		d.Key = domain.FormatIssueKey(projKey, d.Number)
+		d.ColumnName = colName
+		d.ColumnCategory = colCat
+		d.Labels = []*domain.LabelSummary{}
+		if uID != nil && *uID != "" {
+			d.Assignee = &domain.UserSummary{ID: *uID, FullName: derefStr(uName), Email: derefStr(uEmail), AvatarURL: uAvatar}
+		}
+		if rID != nil && *rID != "" {
+			d.Reporter = &domain.UserSummary{ID: *rID, FullName: derefStr(rName), Email: derefStr(rEmail), AvatarURL: rAvatar}
+		}
+		issues = append(issues, &d)
+		issueMap[d.ID] = &d
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate archived issues: %w", err)
+	}
+	if len(issues) > 0 {
+		lRows, err := r.pool.Query(ctx, `
+			SELECT il.issue_id, l.id, l.name, l.color_hex
+			FROM issue_labels il
+			INNER JOIN labels l ON il.label_id = l.id AND il.workspace_id = l.workspace_id
+			WHERE il.workspace_id = $1
+			ORDER BY l.name ASC
+		`, workspaceID)
+		if err == nil {
+			defer lRows.Close()
+			for lRows.Next() {
+				var issID string
+				var lbl domain.LabelSummary
+				if err := lRows.Scan(&issID, &lbl.ID, &lbl.Name, &lbl.ColorHex); err == nil {
+					if iss, found := issueMap[issID]; found {
+						iss.Labels = append(iss.Labels, &lbl)
+					}
+				}
+			}
+		}
+	}
+	if issues == nil {
+		issues = []*domain.IssueDetail{}
+	}
+	return issues, nil
+}
+
+func (r *PostgresRepository) ArchiveIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, now time.Time) (*domain.IssueDetail, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		projID, projKey string
+		num, curVer     int
+		archivedAt      *time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT i.project_id, i.number, i.version, i.archived_at, p.key
+		FROM issues i
+		INNER JOIN projects p ON i.project_id = p.id AND i.workspace_id = p.workspace_id
+		WHERE i.id = $1 AND i.workspace_id = $2
+		FOR UPDATE OF i
+	`, issueID, workspaceID).Scan(&projID, &num, &curVer, &archivedAt, &projKey)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("lock issue for archive: %w", err)
+	}
+	if curVer != version {
+		latest, _ := r.getIssueByID(ctx, tx, workspaceID, issueID)
+		return nil, &domain.ConflictError{CurrentIssue: latest}
+	}
+
+	if archivedAt == nil {
+		var newVer int
+		err = tx.QueryRow(ctx, `
+			UPDATE issues
+			SET archived_at = $1, version = version + 1, updated_at = NOW()
+			WHERE id = $2 AND workspace_id = $3 AND version = $4
+			RETURNING version
+		`, now.UTC(), issueID, workspaceID, version).Scan(&newVer)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				latest, _ := r.getIssueByID(ctx, tx, workspaceID, issueID)
+				return nil, &domain.ConflictError{CurrentIssue: latest}
+			}
+			return nil, fmt.Errorf("archive issue occ: %w", err)
+		}
+
+		issueKey := domain.FormatIssueKey(projKey, num)
+		if err := insertActivityLogTx(ctx, tx, newIssueActivityLog(
+			workspaceID, issueID, actorID,
+			"ISSUE_ARCHIVED",
+			fmt.Sprintf("Archived %s", issueKey),
+			map[string]interface{}{"issue_key": issueKey, "project_id": projID},
+			now,
+		)); err != nil {
+			return nil, err
+		}
+	}
+
+	detail, err := r.getIssueByID(ctx, tx, workspaceID, issueID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit archive tx: %w", err)
+	}
+	return detail, nil
+}
+
+func (r *PostgresRepository) RestoreIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, columnID *string, now time.Time) (*domain.IssueDetail, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		projID, curColID, projKey string
+		num, curVer               int
+		archivedAt                *time.Time
+		curPos                    float64
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT i.project_id, i.column_id, i.number, i.version, i.archived_at, i.position, p.key
+		FROM issues i
+		INNER JOIN projects p ON i.project_id = p.id AND i.workspace_id = p.workspace_id
+		WHERE i.id = $1 AND i.workspace_id = $2
+		FOR UPDATE OF i
+	`, issueID, workspaceID).Scan(&projID, &curColID, &num, &curVer, &archivedAt, &curPos, &projKey)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("lock issue for restore: %w", err)
+	}
+
+	targetColID := curColID
+	if columnID != nil && strings.TrimSpace(*columnID) != "" {
+		targetColID = strings.TrimSpace(*columnID)
+	}
+
+	var colName string
+	var colWipLimit int
+	err = tx.QueryRow(ctx, `
+		SELECT name, wip_limit
+		FROM columns
+		WHERE id = $1 AND workspace_id = $2 AND project_id = $3
+		FOR UPDATE
+	`, targetColID, workspaceID, projID).Scan(&colName, &colWipLimit)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: target column does not exist in this project", domain.ErrInvalidInput)
+		}
+		return nil, fmt.Errorf("lock target column: %w", err)
+	}
+
+	if curVer != version {
+		latest, _ := r.getIssueByID(ctx, tx, workspaceID, issueID)
+		return nil, &domain.ConflictError{CurrentIssue: latest}
+	}
+
+	if (archivedAt != nil || targetColID != curColID) && colWipLimit > 0 {
+		var count int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM issues
+			WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL AND id <> $4
+		`, workspaceID, projID, targetColID, issueID).Scan(&count); err != nil {
+			return nil, fmt.Errorf("count column issues: %w", err)
+		}
+		if _, err := domain.CheckWIPLimit(count, colWipLimit, domain.WIPPolicyStrict); err != nil {
+			return nil, &domain.WIPLimitError{
+				ColumnID:   targetColID,
+				ColumnName: colName,
+				WIPLimit:   colWipLimit,
+			}
+		}
+	}
+
+	newPos := curPos
+	if targetColID != curColID {
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(MAX(position), 0) + 1000.0
+			FROM issues
+			WHERE workspace_id = $1 AND project_id = $2 AND column_id = $3 AND archived_at IS NULL
+		`, workspaceID, projID, targetColID).Scan(&newPos); err != nil {
+			return nil, fmt.Errorf("compute restore position: %w", err)
+		}
+	}
+
+	if archivedAt != nil {
+		var newVer int
+		err = tx.QueryRow(ctx, `
+			UPDATE issues
+			SET archived_at = NULL, column_id = $1, position = $2, version = version + 1, updated_at = NOW()
+			WHERE id = $3 AND workspace_id = $4 AND version = $5
+			RETURNING version
+		`, targetColID, newPos, issueID, workspaceID, version).Scan(&newVer)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				latest, _ := r.getIssueByID(ctx, tx, workspaceID, issueID)
+				return nil, &domain.ConflictError{CurrentIssue: latest}
+			}
+			return nil, fmt.Errorf("restore issue occ: %w", err)
+		}
+
+		issueKey := domain.FormatIssueKey(projKey, num)
+		if err := insertActivityLogTx(ctx, tx, newIssueActivityLog(
+			workspaceID, issueID, actorID,
+			"ISSUE_RESTORED",
+			fmt.Sprintf("Restored %s to %s", issueKey, colName),
+			map[string]interface{}{"issue_key": issueKey, "column_id": targetColID, "column_name": colName, "project_id": projID},
+			now,
+		)); err != nil {
+			return nil, err
+		}
+	}
+
+	detail, err := r.getIssueByID(ctx, tx, workspaceID, issueID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit restore tx: %w", err)
+	}
+	return detail, nil
+}
+
+func (r *PostgresRepository) DeleteIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, now time.Time) (*domain.DeletedIssueInfo, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		projID, colID, title, projKey string
+		num                           int
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT i.project_id, i.column_id, i.number, i.title, p.key
+		FROM issues i
+		INNER JOIN projects p ON i.project_id = p.id AND i.workspace_id = p.workspace_id
+		WHERE i.id = $1 AND i.workspace_id = $2
+		FOR UPDATE OF i
+	`, issueID, workspaceID).Scan(&projID, &colID, &num, &title, &projKey)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("lock issue for delete: %w", err)
+	}
+
+	issueKey := domain.FormatIssueKey(projKey, num)
+	var actorPtr *string
+	if strings.TrimSpace(actorID) != "" {
+		a := strings.TrimSpace(actorID)
+		actorPtr = &a
+	}
+	entID := issueID
+	body := fmt.Sprintf("Permanently deleted %s (%s)", issueKey, title)
+	auditLog := &domain.ActivityLog{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		IssueID:     nil, // Must remain NULL so audit log survives ON DELETE CASCADE
+		EntityType:  "issue",
+		EntityID:    &entID,
+		ActorID:     actorPtr,
+		ActionType:  "ISSUE_DELETED",
+		Body:        &body,
+		Metadata: map[string]interface{}{
+			"key":        issueKey,
+			"issue_key":  issueKey,
+			"title":      title,
+			"project_id": projID,
+			"column_id":  colID,
+		},
+		CreatedAt: now,
+	}
+	if err := insertActivityLogTx(ctx, tx, auditLog); err != nil {
+		return nil, err
+	}
+
+	res, err := tx.Exec(ctx, `DELETE FROM issues WHERE id = $1 AND workspace_id = $2`, issueID, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("delete issue: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		return nil, domain.ErrNotFound
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit delete issue tx: %w", err)
+	}
+
+	return &domain.DeletedIssueInfo{
+		IssueID:     issueID,
+		WorkspaceID: workspaceID,
+		ProjectID:   projID,
+		ColumnID:    colID,
+		Key:         issueKey,
+		Title:       title,
+	}, nil
+}
+
 func copyComment(c *domain.Comment) *domain.Comment {
 	if c == nil {
 		return nil
@@ -1459,6 +2141,10 @@ func copyIssueDetail(src *domain.IssueDetail) *domain.IssueDetail {
 	if src.EstimatePoints != nil {
 		v := *src.EstimatePoints
 		cpy.EstimatePoints = &v
+	}
+	if src.ArchivedAt != nil {
+		t := *src.ArchivedAt
+		cpy.ArchivedAt = &t
 	}
 	if src.Assignee != nil {
 		a := *src.Assignee

@@ -9,11 +9,15 @@ import { ApiError } from '@/api/client';
 import {
   getIssue as apiGetIssue,
   updateIssue as apiUpdateIssue,
+  archiveIssue as apiArchiveIssue,
+  restoreIssue as apiRestoreIssue,
+  deleteIssue as apiDeleteIssue,
   createComment as apiCreateComment,
   updateComment as apiUpdateComment,
   deleteComment as apiDeleteComment,
 } from '@/api/issue';
 import { listCycles } from '@/api/cycle';
+import { createLabel as apiCreateLabel } from '@/api/workspace';
 import { generateClientMutationId } from '@/composables/useOptimisticMove';
 import LoadingSpinner from '@/components/LoadingSpinner.vue';
 import type {
@@ -42,6 +46,9 @@ import {
   Pencil,
   Trash2,
   Check,
+  Archive,
+  ArchiveRestore,
+  Tag,
 } from 'lucide-vue-next';
 
 const props = defineProps<{
@@ -60,6 +67,10 @@ const queryClient = useQueryClient();
 
 const isLoading = ref(false);
 const isSaving = ref(false);
+const isArchiving = ref(false);
+const isRestoring = ref(false);
+const isDeleteModalOpen = ref(false);
+const isDeleting = ref(false);
 const issueData = ref<IssueDetail | null>(null);
 const comments = ref<Comment[]>([]);
 const activityLogs = ref<ActivityLog[]>([]);
@@ -79,7 +90,18 @@ const selectedColumnId = ref('');
 const selectedPriority = ref<Priority>('none');
 const selectedAssigneeId = ref('');
 const selectedCycleId = ref('');
+const selectedEstimatePoints = ref('');
+const selectedDueDate = ref('');
+const selectedLabelIds = ref<string[]>([]);
+const showInlineNewLabel = ref(false);
+const newLabelName = ref('');
+const newLabelColor = ref('#4F46E5');
+const isCreatingLabel = ref(false);
+const labelError = ref<string | null>(null);
 const titleValidationError = ref<string | null>(null);
+
+const pointOptions = [1, 2, 3, 5, 8, 13, 21];
+const labelColorPresets = ['#4F46E5', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4'];
 
 const activeProjectId = computed(
   () => issueData.value?.projectId || issueData.value?.project_id || workspaceStore.currentProject?.id || ''
@@ -113,6 +135,7 @@ const canEdit = computed(
     workspaceStore.currentRole === 'admin' ||
     workspaceStore.currentRole === 'member'
 );
+const isArchived = computed(() => Boolean(issueData.value?.archivedAt || issueData.value?.archived_at));
 
 const issueKey = computed(() => {
   if (issueData.value?.key) return issueData.value.key;
@@ -158,6 +181,14 @@ function resolveMemberName(userId: unknown): string {
   return match ? getMemberLabel(match) : 'Teammate';
 }
 
+function toDateInputValue(raw?: string | null): string {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
+
 function syncFormFields(issue: IssueDetail): void {
   editTitle.value = issue.title;
   editDescription.value = issue.description ?? '';
@@ -165,6 +196,10 @@ function syncFormFields(issue: IssueDetail): void {
   selectedPriority.value = issue.priority || 'none';
   selectedAssigneeId.value = issue.assigneeId ?? issue.assignee_id ?? '';
   selectedCycleId.value = issue.cycleId ?? issue.cycle_id ?? '';
+  const pts = issue.estimatePoints ?? issue.estimate_points;
+  selectedEstimatePoints.value = pts !== null && pts !== undefined ? String(pts) : '';
+  selectedDueDate.value = toDateInputValue(issue.dueDate ?? issue.due_date ?? null);
+  selectedLabelIds.value = (issue.labels || []).map((l) => l.id);
   titleValidationError.value = null;
 }
 
@@ -173,6 +208,10 @@ function resetDropdownFields(issue: IssueDetail): void {
   selectedPriority.value = issue.priority || 'none';
   selectedAssigneeId.value = issue.assigneeId ?? issue.assignee_id ?? '';
   selectedCycleId.value = issue.cycleId ?? issue.cycle_id ?? '';
+  const pts = issue.estimatePoints ?? issue.estimate_points;
+  selectedEstimatePoints.value = pts !== null && pts !== undefined ? String(pts) : '';
+  selectedDueDate.value = toDateInputValue(issue.dueDate ?? issue.due_date ?? null);
+  selectedLabelIds.value = (issue.labels || []).map((l) => l.id);
 }
 
 async function refreshTimeline(id: string): Promise<void> {
@@ -245,6 +284,7 @@ watch(
       conflictServerIssue.value = null;
       hasRemoteUpdate.value = false;
       titleValidationError.value = null;
+      isDeleteModalOpen.value = false;
       boardStore.clearRemoteIssueUpdate();
     }
   },
@@ -419,6 +459,61 @@ async function handleCycleChange(): Promise<void> {
   await saveUpdate({
     cycle_id: selectedCycleId.value === '' ? null : selectedCycleId.value,
   });
+}
+
+async function handleEstimatePointsChange(): Promise<void> {
+  if (!canEdit.value || !issueData.value || hasConflict.value) return;
+  const curPts = issueData.value.estimatePoints ?? issueData.value.estimate_points;
+  const nextPts = selectedEstimatePoints.value === '' ? null : Number.parseInt(selectedEstimatePoints.value, 10);
+  if ((curPts ?? null) === nextPts) return;
+  await saveUpdate({
+    estimate_points: nextPts,
+  });
+}
+
+async function handleDueDateChange(): Promise<void> {
+  if (!canEdit.value || !issueData.value || hasConflict.value) return;
+  const curDate = toDateInputValue(issueData.value.dueDate ?? issueData.value.due_date ?? null);
+  if (selectedDueDate.value === curDate) return;
+  await saveUpdate({
+    due_date: selectedDueDate.value === '' ? null : selectedDueDate.value,
+  });
+}
+
+async function handleToggleLabel(labelId: string): Promise<void> {
+  if (!canEdit.value || !issueData.value || hasConflict.value || isSaving.value) return;
+  const next = selectedLabelIds.value.includes(labelId)
+    ? selectedLabelIds.value.filter((id) => id !== labelId)
+    : [...selectedLabelIds.value, labelId];
+  selectedLabelIds.value = next;
+  await saveUpdate({
+    label_ids: next,
+  });
+}
+
+async function handleCreateInlineLabel(): Promise<void> {
+  const slug = workspaceStore.activeSlug;
+  const trimmed = newLabelName.value.trim();
+  if (!slug || !trimmed || isCreatingLabel.value) {
+    labelError.value = 'Label name is required.';
+    return;
+  }
+  labelError.value = null;
+  isCreatingLabel.value = true;
+  try {
+    const created = await apiCreateLabel(slug, {
+      name: trimmed,
+      color_hex: newLabelColor.value,
+    });
+    boardStore.upsertLabel(created);
+    newLabelName.value = '';
+    showInlineNewLabel.value = false;
+    await handleToggleLabel(created.id);
+  } catch (err: unknown) {
+    labelError.value = err instanceof Error ? err.message : 'Failed to create label';
+  } finally {
+    isCreatingLabel.value = false;
+  }
 }
 
 function resolveCycleName(cycleId: unknown): string {
@@ -600,7 +695,139 @@ function formatUpdatedFields(log: ActivityLog): string {
 }
 
 function handleClose(): void {
+  isDeleteModalOpen.value = false;
   emit('close');
+}
+
+async function handleArchiveIssue(): Promise<void> {
+  const slug = workspaceStore.activeSlug;
+  const current = issueData.value;
+  if (!slug || !current || !canEdit.value || isArchived.value || isArchiving.value) return;
+
+  const mutId = generateClientMutationId();
+  boardStore.trackMutation(mutId);
+  isArchiving.value = true;
+  const keyLabel = issueKey.value || `ENG-${current.number}`;
+  const projId = current.projectId || current.project_id || activeProjectId.value;
+
+  try {
+    const archived = await apiArchiveIssue(slug, current.id, {
+      version: current.version,
+      client_mutation_id: mutId,
+    });
+    boardStore.removeIssue(current.id);
+    if (projId) {
+      void queryClient.invalidateQueries({ queryKey: ['archived-issues', slug, projId] });
+      void queryClient.invalidateQueries({ queryKey: ['board', slug, projId] });
+      void queryClient.invalidateQueries({ queryKey: ['cycles', slug, projId] });
+    }
+    emit('close');
+
+    toast.info(`Archived ${keyLabel}`, {
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          const undoMutId = generateClientMutationId();
+          boardStore.trackMutation(undoMutId);
+          try {
+            const restored = await apiRestoreIssue(slug, archived.id, {
+              version: archived.version,
+              client_mutation_id: undoMutId,
+            });
+            boardStore.upsertIssue(restored);
+            if (projId) {
+              void queryClient.invalidateQueries({ queryKey: ['archived-issues', slug, projId] });
+              void queryClient.invalidateQueries({ queryKey: ['board', slug, projId] });
+              void queryClient.invalidateQueries({ queryKey: ['cycles', slug, projId] });
+            }
+          } catch (undoErr: unknown) {
+            boardStore.clearMutation(undoMutId);
+            toast.error(undoErr instanceof Error ? undoErr.message : `Failed to restore ${keyLabel}`);
+          }
+        },
+      },
+    });
+  } catch (err: unknown) {
+    boardStore.clearMutation(mutId);
+    if (err instanceof ApiError && (err.status === 409 || err.code === 'VERSION_CONFLICT')) {
+      hasConflict.value = true;
+      const details = err.details as { current_issue?: IssueDetail } | undefined;
+      conflictServerIssue.value = details?.current_issue ?? null;
+      return;
+    }
+    toast.error(err instanceof Error ? err.message : 'Failed to archive issue');
+  } finally {
+    isArchiving.value = false;
+  }
+}
+
+async function handleRestoreIssue(): Promise<void> {
+  const slug = workspaceStore.activeSlug;
+  const current = issueData.value;
+  if (!slug || !current || !canEdit.value || !isArchived.value || isRestoring.value) return;
+
+  const mutId = generateClientMutationId();
+  boardStore.trackMutation(mutId);
+  isRestoring.value = true;
+  const projId = current.projectId || current.project_id || activeProjectId.value;
+
+  try {
+    const restored = await apiRestoreIssue(slug, current.id, {
+      version: current.version,
+      client_mutation_id: mutId,
+    });
+    issueData.value = restored;
+    syncFormFields(restored);
+    boardStore.upsertIssue(restored);
+    if (projId) {
+      void queryClient.invalidateQueries({ queryKey: ['archived-issues', slug, projId] });
+      void queryClient.invalidateQueries({ queryKey: ['board', slug, projId] });
+      void queryClient.invalidateQueries({ queryKey: ['cycles', slug, projId] });
+    }
+    await refreshTimeline(restored.id);
+    toast.success(`Restored ${issueKey.value}`);
+  } catch (err: unknown) {
+    boardStore.clearMutation(mutId);
+    if (err instanceof ApiError && (err.status === 409 || err.code === 'VERSION_CONFLICT')) {
+      hasConflict.value = true;
+      const details = err.details as { current_issue?: IssueDetail } | undefined;
+      conflictServerIssue.value = details?.current_issue ?? null;
+      return;
+    }
+    toast.error(err instanceof Error ? err.message : 'Failed to restore issue');
+  } finally {
+    isRestoring.value = false;
+  }
+}
+
+async function handleConfirmDeleteIssue(): Promise<void> {
+  const slug = workspaceStore.activeSlug;
+  const current = issueData.value;
+  if (!slug || !current || !workspaceStore.isOwnerOrAdmin || isDeleting.value) return;
+
+  const mutId = generateClientMutationId();
+  boardStore.trackMutation(mutId);
+  isDeleting.value = true;
+  const keyLabel = issueKey.value || `ENG-${current.number}`;
+  const projId = current.projectId || current.project_id || activeProjectId.value;
+
+  try {
+    await apiDeleteIssue(slug, current.id, mutId);
+    boardStore.removeIssue(current.id);
+    if (projId) {
+      void queryClient.invalidateQueries({ queryKey: ['archived-issues', slug, projId] });
+      void queryClient.invalidateQueries({ queryKey: ['board', slug, projId] });
+      void queryClient.invalidateQueries({ queryKey: ['cycles', slug, projId] });
+    }
+    isDeleteModalOpen.value = false;
+    emit('close');
+    toast.success(`Permanently deleted ${keyLabel}`);
+  } catch (err: unknown) {
+    boardStore.clearMutation(mutId);
+    toast.error(err instanceof Error ? err.message : 'Failed to delete issue');
+  } finally {
+    isDeleting.value = false;
+  }
 }
 
 function handleCopyKey(): void {
@@ -675,6 +902,34 @@ function formatDate(dateStr?: string | null): string {
 
         <div class="flex items-center gap-2 shrink-0">
           <button
+            v-if="issueData && canEdit && !isArchived"
+            type="button"
+            data-testid="drawer-archive-issue-btn"
+            :disabled="isArchiving"
+            @click="handleArchiveIssue"
+            title="Archive issue"
+            :aria-label="'Archive issue'"
+            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-bright text-on-surface-variant hover:text-on-surface text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <LoadingSpinner v-if="isArchiving" size="xs" />
+            <Archive v-else class="w-3.5 h-3.5 shrink-0" />
+            <span class="hidden sm:inline">Archive</span>
+          </button>
+
+          <button
+            v-if="issueData && workspaceStore.isOwnerOrAdmin"
+            type="button"
+            data-testid="drawer-delete-issue-btn"
+            @click="isDeleteModalOpen = true"
+            title="Delete issue permanently"
+            :aria-label="'Delete issue permanently'"
+            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-error/10 hover:bg-error/20 border border-error/25 text-error text-xs font-medium transition-colors cursor-pointer"
+          >
+            <Trash2 class="w-3.5 h-3.5 shrink-0" />
+            <span class="hidden sm:inline">Delete</span>
+          </button>
+
+          <button
             @click="handleClose"
             aria-label="Close drawer"
             title="Close drawer"
@@ -691,6 +946,33 @@ function formatDate(dateStr?: string | null): string {
         <LoadingSpinner v-if="isLoading && !issueData" overlay label="Loading issue details..." size="lg" />
 
         <div v-if="issueData" class="p-4 sm:p-6 flex flex-col gap-5 sm:gap-6">
+          <!-- Archived Issue Banner -->
+          <div
+            v-if="isArchived"
+            data-testid="drawer-archived-banner"
+            class="p-3.5 rounded-xl bg-surface-container-high border border-outline-variant/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          >
+            <div class="flex items-center gap-2.5">
+              <Archive class="w-4 h-4 text-primary shrink-0" />
+              <div>
+                <p class="font-semibold text-on-surface">This issue is archived</p>
+                <p class="text-[11px] text-on-surface-variant">Archived issues are hidden from active boards, sprints, and telemetry.</p>
+              </div>
+            </div>
+            <button
+              v-if="canEdit"
+              type="button"
+              data-testid="drawer-restore-issue-btn"
+              :disabled="isRestoring"
+              @click="handleRestoreIssue"
+              class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:bg-primary/90 transition-colors cursor-pointer shrink-0 disabled:opacity-60"
+            >
+              <LoadingSpinner v-if="isRestoring" size="xs" />
+              <ArchiveRestore v-else class="w-3.5 h-3.5 shrink-0" />
+              <span>Restore to Board</span>
+            </button>
+          </div>
+
           <!-- Remote Teammate Update Banner (non-destructive when user has unsaved edits) -->
           <div
             v-if="hasRemoteUpdate && !hasConflict"
@@ -919,6 +1201,131 @@ function formatDate(dateStr?: string | null): string {
                 </option>
               </select>
             </div>
+
+            <!-- Story Points Dropdown -->
+            <div class="flex flex-col gap-1.5">
+              <label for="issue-drawer-points" class="text-[10px] font-mono text-outline uppercase">
+                Story Points
+              </label>
+              <select
+                id="issue-drawer-points"
+                v-model="selectedEstimatePoints"
+                @change="handleEstimatePointsChange"
+                :disabled="isSaving || hasConflict"
+                class="w-full px-2.5 py-1.5 rounded-lg bg-surface-container border border-outline-variant/25 text-xs text-on-surface focus:border-primary/60 focus:outline-none cursor-pointer disabled:opacity-60"
+              >
+                <option value="">None</option>
+                <option v-for="pt in pointOptions" :key="pt" :value="String(pt)">
+                  {{ pt }} pts
+                </option>
+              </select>
+            </div>
+
+            <!-- Due Date Picker -->
+            <div class="flex flex-col gap-1.5 sm:col-span-2 lg:col-span-3">
+              <label for="issue-drawer-due-date" class="text-[10px] font-mono text-outline uppercase">
+                Due Date
+              </label>
+              <div class="flex items-center gap-2">
+                <input
+                  id="issue-drawer-due-date"
+                  v-model="selectedDueDate"
+                  type="date"
+                  @change="handleDueDateChange"
+                  :disabled="isSaving || hasConflict"
+                  class="px-2.5 py-1.5 rounded-lg bg-surface-container border border-outline-variant/25 text-xs text-on-surface focus:border-primary/60 focus:outline-none disabled:opacity-60"
+                />
+                <button
+                  v-if="selectedDueDate"
+                  type="button"
+                  :disabled="isSaving || hasConflict"
+                  @click="selectedDueDate = ''; handleDueDateChange()"
+                  class="px-2 py-1 rounded-md text-[11px] text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <!-- Multi-select Labels -->
+            <div class="flex flex-col gap-2 sm:col-span-2 lg:col-span-4 pt-1 border-t border-outline-variant/15">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-mono text-outline uppercase flex items-center gap-1">
+                  <Tag class="w-3 h-3 shrink-0" />
+                  <span>Labels</span>
+                </span>
+                <button
+                  type="button"
+                  @click="showInlineNewLabel = !showInlineNewLabel"
+                  class="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                >
+                  {{ showInlineNewLabel ? 'Cancel' : '+ New label' }}
+                </button>
+              </div>
+
+              <div v-if="boardStore.labels.length > 0" class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="lbl in boardStore.labels"
+                  :key="lbl.id"
+                  type="button"
+                  :disabled="isSaving || hasConflict"
+                  @click="handleToggleLabel(lbl.id)"
+                  :class="[
+                    selectedLabelIds.includes(lbl.id)
+                      ? 'border-primary bg-primary/15 text-on-surface'
+                      : 'border-outline-variant/25 bg-surface-container text-on-surface-variant hover:text-on-surface'
+                  ]"
+                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <span
+                    class="w-2 h-2 rounded-full shrink-0"
+                    :style="{ backgroundColor: lbl.colorHex || lbl.color_hex || '#6B7280' }"
+                  />
+                  <span>{{ lbl.name }}</span>
+                </button>
+              </div>
+              <p v-else class="text-[11px] text-on-surface-variant">No workspace labels created yet.</p>
+
+              <div
+                v-if="showInlineNewLabel"
+                class="p-2.5 rounded-xl bg-surface-container border border-outline-variant/25 space-y-2"
+              >
+                <div class="flex items-center gap-2">
+                  <input
+                    v-model="newLabelName"
+                    type="text"
+                    maxlength="50"
+                    placeholder="Label name"
+                    class="flex-1 px-2.5 py-1 rounded-lg bg-surface text-xs text-on-surface border border-outline-variant/25 focus:outline-none focus:border-primary"
+                  />
+                  <button
+                    type="button"
+                    :disabled="isCreatingLabel || !newLabelName.trim()"
+                    @click="handleCreateInlineLabel"
+                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary text-on-primary text-[11px] font-semibold hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <LoadingSpinner v-if="isCreatingLabel" size="xs" />
+                    <span>Add</span>
+                  </button>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    v-for="c in labelColorPresets"
+                    :key="c"
+                    type="button"
+                    @click="newLabelColor = c"
+                    :title="`Select color ${c}`"
+                    :aria-label="`Select color ${c}`"
+                    :style="{ backgroundColor: c }"
+                    :class="[
+                      newLabelColor === c ? 'ring-2 ring-offset-1 ring-on-surface' : 'opacity-75 hover:opacity-100'
+                    ]"
+                    class="w-4 h-4 rounded-full cursor-pointer transition-all"
+                  />
+                </div>
+                <p v-if="labelError" class="text-[11px] text-error">{{ labelError }}</p>
+              </div>
+            </div>
           </div>
 
           <!-- Metadata Properties Grid -->
@@ -967,6 +1374,45 @@ function formatDate(dateStr?: string | null): string {
               <div class="flex items-center gap-1.5 text-on-surface font-mono text-[11px]">
                 <Calendar class="w-3.5 h-3.5 text-outline shrink-0" />
                 <span>{{ formatDate(issueData.createdAt || issueData.created_at) }}</span>
+              </div>
+            </div>
+
+            <!-- Story Points -->
+            <div class="flex flex-col gap-1">
+              <span class="text-[10px] font-mono text-outline uppercase">Points</span>
+              <span class="font-mono text-on-surface">
+                {{
+                  (issueData.estimatePoints ?? issueData.estimate_points) !== null &&
+                  (issueData.estimatePoints ?? issueData.estimate_points) !== undefined
+                    ? `${issueData.estimatePoints ?? issueData.estimate_points} pts`
+                    : '—'
+                }}
+              </span>
+            </div>
+
+            <!-- Due Date -->
+            <div class="flex flex-col gap-1">
+              <span class="text-[10px] font-mono text-outline uppercase">Due Date</span>
+              <span class="font-mono text-on-surface text-[11px]">
+                {{ toDateInputValue(issueData.dueDate ?? issueData.due_date ?? null) || '—' }}
+              </span>
+            </div>
+
+            <!-- Labels (Read-only display) -->
+            <div v-if="(issueData.labels || []).length > 0" class="flex flex-col gap-1 col-span-2">
+              <span class="text-[10px] font-mono text-outline uppercase">Labels</span>
+              <div class="flex flex-wrap gap-1">
+                <span
+                  v-for="lbl in (issueData.labels || [])"
+                  :key="lbl.id"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface-container border border-outline-variant/20 text-[10px] text-on-surface"
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    :style="{ backgroundColor: lbl.colorHex || lbl.color_hex || '#6B7280' }"
+                  />
+                  <span>{{ lbl.name }}</span>
+                </span>
               </div>
             </div>
           </div>
@@ -1188,6 +1634,13 @@ function formatDate(dateStr?: string | null): string {
                       <span v-else-if="(entry.log.actionType || entry.log.action_type) === 'ISSUE_UPDATED'">
                         {{ formatUpdatedFields(entry.log) }}
                       </span>
+                      <span v-else-if="(entry.log.actionType || entry.log.action_type) === 'ISSUE_ARCHIVED'">
+                        Archived <span class="font-mono font-medium text-primary">{{ issueKey }}</span>
+                      </span>
+                      <span v-else-if="(entry.log.actionType || entry.log.action_type) === 'ISSUE_RESTORED'">
+                        Restored <span class="font-mono font-medium text-primary">{{ issueKey }}</span>
+                        <span v-if="entry.log.metadata?.column_name"> to {{ entry.log.metadata.column_name }}</span>
+                      </span>
                       <span v-else-if="entry.log.body">
                         {{ entry.log.body }}
                       </span>
@@ -1199,6 +1652,54 @@ function formatDate(dateStr?: string | null): string {
                 </div>
               </template>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Permanent Delete Confirmation Modal -->
+      <div
+        v-if="isDeleteModalOpen && issueData"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Delete Issue Permanently"
+        data-testid="drawer-delete-confirm-modal"
+        class="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        @click.self="isDeleteModalOpen = false"
+      >
+        <div class="w-full max-w-md rounded-2xl bg-surface-container-low border border-error/30 shadow-2xl p-6 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-error/15 text-error flex items-center justify-center shrink-0">
+              <Trash2 class="w-5 h-5 shrink-0" />
+            </div>
+            <div class="space-y-1">
+              <h3 class="text-sm font-bold text-on-surface">Delete {{ issueKey }} permanently?</h3>
+              <p class="text-xs text-on-surface-variant leading-relaxed">
+                This will permanently remove <span class="font-mono font-semibold text-on-surface">{{ issueKey }}</span>
+                and all of its comments. This action cannot be undone.
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              :disabled="isDeleting"
+              @click="isDeleteModalOpen = false"
+              class="px-3.5 py-2 rounded-lg bg-surface-container-high hover:bg-surface-container-highest text-xs font-medium text-on-surface transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-testid="drawer-confirm-delete-btn"
+              :disabled="isDeleting"
+              @click="handleConfirmDeleteIssue"
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-error text-on-error text-xs font-semibold hover:bg-error/90 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <LoadingSpinner v-if="isDeleting" size="xs" />
+              <Trash2 v-else class="w-3.5 h-3.5 shrink-0" />
+              <span>Delete Permanently</span>
+            </button>
           </div>
         </div>
       </div>

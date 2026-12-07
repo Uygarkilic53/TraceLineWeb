@@ -111,6 +111,57 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/auth/change-password": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Verifies current password (when set), sets new Argon2id hash, and revokes all other active sessions.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Change user password",
+                "parameters": [
+                    {
+                        "description": "Change password payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.ChangePasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.MessageResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/auth/forgot-password": {
             "post": {
                 "description": "Dispatches a password recovery token email to the user if registered.",
@@ -251,6 +302,111 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Permanently deletes the authenticated user account after password and confirmation checks, preventing orphaned single-owner workspaces.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Permanently delete user account",
+                "parameters": [
+                    {
+                        "description": "Account deletion payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.DeleteAccountRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.MessageResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Updates full_name, role_title, and/or timezone for the authenticated user.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Update current user profile",
+                "parameters": [
+                    {
+                        "description": "Profile update payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.UpdateProfileRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -522,6 +678,164 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/sessions": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Lists all active non-revoked refresh token sessions for the authenticated user.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "List active sessions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.SessionsListResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Revokes every active session except the caller's current refresh token family.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Revoke all other sessions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.MessageResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/sessions/{sessionId}": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Revokes a single refresh token session family owned by the current user.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Revoke a specific session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sessionId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.MessageResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contact": {
+            "post": {
+                "description": "Public endpoint allowing guests and signed-in users to send a one-way support message to Traceline admins via SMTP.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "contact"
+                ],
+                "summary": "Submit a contact support message",
+                "parameters": [
+                    {
+                        "description": "Contact submission payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.ContactSubmitRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.MessageResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -849,6 +1163,132 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Permanently deletes the workspace and all nested projects/issues after slug confirmation. Restricted strictly to owner role.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "Permanently delete a workspace",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Slug confirmation payload",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.DeleteWorkspaceRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Workspace deleted"
+                    },
+                    "400": {
+                        "description": "Confirmation slug mismatch",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden: owner required",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Updates workspace name and/or logo URL. Restricted to owner and admin roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "Update workspace settings",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Workspace Update Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.UpdateWorkspaceRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.Workspace"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace not found",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -1429,6 +1869,72 @@ const docTemplate = `{
                     }
                 }
             },
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Permanently removes an issue and its comments while preserving an immutable workspace audit log. Restricted to owner and admin roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "issues"
+                ],
+                "summary": "Permanently delete an issue",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Issue UUID",
+                        "name": "issueId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional client mutation UUID for WS echo suppression",
+                        "name": "client_mutation_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/controllers.DeleteIssueResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Issue or workspace not found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
             "patch": {
                 "security": [
                     {
@@ -1516,6 +2022,89 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/workspaces/{slug}/issues/{issueId}/archive": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Archives an issue with OCC version check, logs ISSUE_ARCHIVED, and broadcasts ISSUE_ARCHIVED over WebSockets. Restricted to owner, admin, and member roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "issues"
+                ],
+                "summary": "Soft-archive an issue",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Issue UUID",
+                        "name": "issueId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Archive Issue Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.ArchiveIssueRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.IssueDetail"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Issue or workspace not found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Version conflict (OCC)",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -1849,6 +2438,361 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/workspaces/{slug}/issues/{issueId}/restore": {
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Restores a soft-archived issue back to the board with OCC version check and destination WIP limit enforcement. Restricted to owner, admin, and member roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "issues"
+                ],
+                "summary": "Restore an archived issue",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Issue UUID",
+                        "name": "issueId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Restore Issue Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.RestoreIssueRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.IssueDetail"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Issue or workspace not found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Version conflict (OCC)",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "422": {
+                        "description": "Destination column WIP limit exceeded",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/workspaces/{slug}/labels": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Returns all labels scoped to the active workspace.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "labels"
+                ],
+                "summary": "List workspace labels",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/domain.Label"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace not found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Creates a workspace-scoped label. Restricted to owner, admin, and member roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "labels"
+                ],
+                "summary": "Create a workspace label",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Label Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.CreateLabelRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/domain.Label"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Label name already exists",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/workspaces/{slug}/labels/{labelId}": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Deletes a workspace label and detaches it from issues. Restricted to owner, admin, and member roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "labels"
+                ],
+                "summary": "Delete a workspace label",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Label UUID",
+                        "name": "labelId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Label deleted"
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Label not found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Updates a workspace label's name or color_hex. Restricted to owner, admin, and member roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "labels"
+                ],
+                "summary": "Update a workspace label",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Label UUID",
+                        "name": "labelId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Update Label Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.UpdateLabelRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.Label"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Label not found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "409": {
+                        "description": "Label name already exists",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/workspaces/{slug}/members": {
             "post": {
                 "security": [
@@ -1924,6 +2868,55 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/workspaces/{slug}/members/me": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Removes the currently authenticated member from the workspace, blocking sole remaining owners.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "Leave workspace",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Left workspace"
+                    },
+                    "400": {
+                        "description": "Last owner required",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Member not found",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -2227,6 +3220,125 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/workspaces/{slug}/projects/{projectId}": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Deletes a project along with all nested columns and issues. Restricted to owner and admin roles.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Permanently delete a project",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Project UUID",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Project deleted"
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Updates a project's name or description. Restricted to owner and admin roles.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Update project settings",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Project UUID",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Update Project Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.UpdateProjectRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/domain.Project"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/workspaces/{slug}/projects/{projectId}/board": {
             "get": {
                 "security": [
@@ -2295,14 +3407,14 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/v1/workspaces/{slug}/projects/{projectId}/columns/{columnId}": {
-            "patch": {
+        "/api/v1/workspaces/{slug}/projects/{projectId}/columns": {
+            "post": {
                 "security": [
                     {
                         "Bearer": []
                     }
                 ],
-                "description": "Updates the WIP limit (0 = unlimited) for a Kanban column scoped to the workspace and project, records an activity log entry, and broadcasts a COLUMN_UPDATED realtime event. Restricted strictly to workspace owner role.",
+                "description": "Adds a new column to a project board and broadcasts COLUMN_UPDATED. Restricted to owner and admin roles.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2312,7 +3424,139 @@ const docTemplate = `{
                 "tags": [
                     "projects"
                 ],
-                "summary": "Update a column's WIP limit",
+                "summary": "Create a board column",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Project UUID",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Create Column Payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.CreateColumnRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/domain.Column"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/workspaces/{slug}/projects/{projectId}/columns/{columnId}": {
+            "delete": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Deletes a column from a project board (fails with 422 COLUMN_NOT_EMPTY if any issue including archived belongs to it) and broadcasts COLUMN_DELETED. Restricted to owner and admin roles.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Delete an empty board column",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Project UUID",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Column UUID",
+                        "name": "columnId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Column deleted"
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Updates column name, category, position, or WIP limit. Owners and admins may edit name/category/position; changing wip_limit requires owner role.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Update a board column",
                 "parameters": [
                     {
                         "type": "string",
@@ -2336,54 +3580,36 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "type": "string",
-                        "description": "Optional client mutation UUID for WS echo suppression",
-                        "name": "client_mutation_id",
-                        "in": "header"
-                    },
-                    {
-                        "description": "Column WIP Limit Payload",
+                        "description": "Update Column Payload",
                         "name": "request",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/controllers.UpdateColumnWIPLimitRequest"
+                            "$ref": "#/definitions/controllers.UpdateColumnRequest"
                         }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "Updated column",
+                        "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/domain.Column"
                         }
                     },
                     "400": {
-                        "description": "Invalid input",
-                        "schema": {
-                            "$ref": "#/definitions/middleware.ErrorEnvelope"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
                     },
                     "403": {
-                        "description": "Forbidden: owner role required",
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
                     },
                     "404": {
-                        "description": "Workspace, project, or column not found",
-                        "schema": {
-                            "$ref": "#/definitions/middleware.ErrorEnvelope"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal server error",
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -2636,6 +3862,89 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/workspaces/{slug}/projects/{projectId}/issues/archived": {
+            "get": {
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ],
+                "description": "Returns soft-archived issues in the specified project ordered by archived_at descending.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "issues"
+                ],
+                "summary": "List archived issues for a project",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace Slug",
+                        "name": "slug",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Project UUID",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Search query matching title or key",
+                        "name": "q",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Max results (default 50)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Pagination offset",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/domain.IssueDetail"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/middleware.ErrorEnvelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Project or workspace not found",
                         "schema": {
                             "$ref": "#/definitions/middleware.ErrorEnvelope"
                         }
@@ -2901,6 +4210,18 @@ const docTemplate = `{
                 }
             }
         },
+        "controllers.ArchiveIssueRequest": {
+            "type": "object",
+            "properties": {
+                "client_mutation_id": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "example": 1
+                }
+            }
+        },
         "controllers.AuthResponse": {
             "type": "object",
             "properties": {
@@ -2929,6 +4250,17 @@ const docTemplate = `{
                 }
             }
         },
+        "controllers.ChangePasswordRequest": {
+            "type": "object",
+            "properties": {
+                "current_password": {
+                    "type": "string"
+                },
+                "new_password": {
+                    "type": "string"
+                }
+            }
+        },
         "controllers.CommentRequest": {
             "type": "object",
             "properties": {
@@ -2939,6 +4271,55 @@ const docTemplate = `{
                 "client_mutation_id": {
                     "type": "string",
                     "example": "mut-123"
+                }
+            }
+        },
+        "controllers.ContactSubmitRequest": {
+            "type": "object",
+            "properties": {
+                "email": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "page_url": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "subject": {
+                    "type": "string"
+                },
+                "website": {
+                    "type": "string"
+                },
+                "workspace_slug": {
+                    "type": "string"
+                }
+            }
+        },
+        "controllers.CreateColumnRequest": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "client_mutation_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "position": {
+                    "type": "number"
+                },
+                "wip_limit": {
+                    "type": "integer"
                 }
             }
         },
@@ -3008,6 +4389,20 @@ const docTemplate = `{
                     "type": "string",
                     "example": "Detailed breakdown of JWT refresh tokens"
                 },
+                "due_date": {
+                    "type": "string",
+                    "example": "2026-12-31"
+                },
+                "estimate_points": {
+                    "type": "integer",
+                    "example": 5
+                },
+                "label_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "priority": {
                     "type": "string",
                     "enum": [
@@ -3022,6 +4417,19 @@ const docTemplate = `{
                 "title": {
                     "type": "string",
                     "example": "Implement authentication flow"
+                }
+            }
+        },
+        "controllers.CreateLabelRequest": {
+            "type": "object",
+            "properties": {
+                "color_hex": {
+                    "type": "string",
+                    "example": "#4F46E5"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "Backend"
                 }
             }
         },
@@ -3064,6 +4472,17 @@ const docTemplate = `{
                 }
             }
         },
+        "controllers.DeleteAccountRequest": {
+            "type": "object",
+            "properties": {
+                "confirmation": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                }
+            }
+        },
         "controllers.DeleteAvatarResponse": {
             "type": "object",
             "properties": {
@@ -3072,6 +4491,28 @@ const docTemplate = `{
                 },
                 "user": {
                     "$ref": "#/definitions/domain.User"
+                }
+            }
+        },
+        "controllers.DeleteIssueResponse": {
+            "type": "object",
+            "properties": {
+                "issue_id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                }
+            }
+        },
+        "controllers.DeleteWorkspaceRequest": {
+            "type": "object",
+            "properties": {
+                "confirmSlug": {
+                    "type": "string"
+                },
+                "confirm_slug": {
+                    "type": "string"
                 }
             }
         },
@@ -3231,16 +4672,49 @@ const docTemplate = `{
                 }
             }
         },
-        "controllers.UpdateColumnWIPLimitRequest": {
+        "controllers.RestoreIssueRequest": {
             "type": "object",
             "properties": {
                 "client_mutation_id": {
-                    "type": "string",
-                    "example": "mut-123"
+                    "type": "string"
+                },
+                "column_id": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "example": 2
+                }
+            }
+        },
+        "controllers.SessionsListResponse": {
+            "type": "object",
+            "properties": {
+                "sessions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.SessionSummary"
+                    }
+                }
+            }
+        },
+        "controllers.UpdateColumnRequest": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "client_mutation_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "position": {
+                    "type": "number"
                 },
                 "wip_limit": {
-                    "type": "integer",
-                    "example": 3
+                    "type": "integer"
                 }
             }
         },
@@ -3293,6 +4767,20 @@ const docTemplate = `{
                     "type": "string",
                     "example": "Updated JWT refresh breakdown"
                 },
+                "due_date": {
+                    "type": "string",
+                    "example": "2026-12-31"
+                },
+                "estimate_points": {
+                    "type": "integer",
+                    "example": 5
+                },
+                "label_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "priority": {
                     "type": "string",
                     "enum": [
@@ -3314,6 +4802,17 @@ const docTemplate = `{
                 }
             }
         },
+        "controllers.UpdateLabelRequest": {
+            "type": "object",
+            "properties": {
+                "color_hex": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "controllers.UpdateMemberRoleRequest": {
             "type": "object",
             "properties": {
@@ -3326,6 +4825,47 @@ const docTemplate = `{
                         "viewer"
                     ],
                     "example": "admin"
+                }
+            }
+        },
+        "controllers.UpdateProfileRequest": {
+            "type": "object",
+            "properties": {
+                "full_name": {
+                    "type": "string"
+                },
+                "role_title": {
+                    "type": "string"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
+        "controllers.UpdateProjectRequest": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "controllers.UpdateWorkspaceRequest": {
+            "type": "object",
+            "properties": {
+                "clear_logo": {
+                    "type": "boolean"
+                },
+                "logo_url": {
+                    "type": "string",
+                    "example": "https://example.com/logo.png"
+                },
+                "name": {
+                    "type": "string",
+                    "example": "Acme Engineering"
                 }
             }
         },
@@ -3654,6 +5194,9 @@ const docTemplate = `{
         "domain.IssueDetail": {
             "type": "object",
             "properties": {
+                "archived_at": {
+                    "type": "string"
+                },
                 "assignee": {
                     "$ref": "#/definitions/domain.UserSummary"
                 },
@@ -3918,6 +5461,32 @@ const docTemplate = `{
                 }
             }
         },
+        "domain.SessionSummary": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "family_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "ip_address": {
+                    "type": "string"
+                },
+                "is_current": {
+                    "type": "boolean"
+                },
+                "user_agent": {
+                    "type": "string"
+                }
+            }
+        },
         "domain.User": {
             "type": "object",
             "properties": {
@@ -3940,6 +5509,12 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "oauth_id": {
+                    "type": "string"
+                },
+                "role_title": {
+                    "type": "string"
+                },
+                "timezone": {
                     "type": "string"
                 },
                 "updated_at": {

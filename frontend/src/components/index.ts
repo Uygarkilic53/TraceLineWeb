@@ -5,4 +5,7 @@ export { default as ToastContainer } from './ToastContainer.vue';
 export { default as TracelineIcon } from './TracelineIcon.vue';
 export { default as WorkspaceMembersModal } from './WorkspaceMembersModal.vue';
 export { default as CookieConsentModal } from './CookieConsentModal.vue';
+export { default as ContactWidget } from './ContactWidget.vue';
+export { default as LegalDocumentModal } from './LegalDocumentModal.vue';
+export { default as ProjectSettingsModal } from './ProjectSettingsModal.vue';
 export type { SpinnerSize, LoadingSpinnerProps } from '@/types/spinner';

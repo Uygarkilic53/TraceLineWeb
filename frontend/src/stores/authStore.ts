@@ -8,7 +8,35 @@ import { authApi } from '@/api/auth';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useBoardStore } from '@/stores/boardStore';
 import { isJwtExpiringSoon, parseJwtExpiryMs, parseJwtSubject } from '@/utils/jwt';
-import type { User, LoginRequest, RegisterRequest, ResetPasswordRequest, OAuthLoginRequest } from '@/types/schema';
+import type {
+  User,
+  LoginRequest,
+  RegisterRequest,
+  ResetPasswordRequest,
+  OAuthLoginRequest,
+  UpdateProfileRequest,
+  ChangePasswordRequest,
+  DeleteAccountRequest,
+} from '@/types/schema';
+
+function normalizeUserFields(user: User): User {
+  const fullName = user.fullName || user.full_name || '';
+  const roleTitle = user.roleTitle ?? user.role_title ?? '';
+  const timezone = user.timezone || 'UTC';
+  const hasPassword = user.hasPassword ?? user.has_password;
+  const avatarUrl = user.avatarUrl ?? user.avatar_url ?? null;
+  return {
+    ...user,
+    fullName,
+    full_name: fullName,
+    roleTitle,
+    role_title: roleTitle,
+    timezone,
+    ...(hasPassword !== undefined ? { hasPassword, has_password: hasPassword } : {}),
+    avatarUrl,
+    avatar_url: avatarUrl,
+  };
+}
 
 interface AuthStoreRuntimeState {
   initAuthInFlight: WeakMap<object, Promise<boolean>>;
@@ -221,13 +249,14 @@ export const useAuthStore = defineStore('auth', {
       }
       const runtime = getAuthStoreRuntime();
       runtime.lastRefreshTransient.set(this, false);
+      const normalized = normalizeUserFields(user);
       this.accessToken = accessToken;
-      this.user = user;
+      this.user = normalized;
       this.errorMessage = null;
       this.isSessionVerified = true;
       this.hasAttemptedInit = true;
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('traceline_user', JSON.stringify(user));
+        localStorage.setItem('traceline_user', JSON.stringify(normalized));
         localStorage.setItem('traceline_access_token', accessToken);
       }
       scheduleProactiveRefresh(this, accessToken);
@@ -571,6 +600,72 @@ export const useAuthStore = defineStore('auth', {
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to delete avatar';
+        this.errorMessage = msg;
+        throw err;
+      } finally {
+        this.isLoading = false;
+      }
+    },
+
+    async updateProfile(payload: UpdateProfileRequest): Promise<User> {
+      this.isLoading = true;
+      this.errorMessage = null;
+      try {
+        const res = await authApi.updateProfile(payload);
+        const normalized = normalizeUserFields(res.user);
+        this.user = normalized;
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('traceline_user', JSON.stringify(normalized));
+        }
+        return normalized;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to update profile';
+        this.errorMessage = msg;
+        throw err;
+      } finally {
+        this.isLoading = false;
+      }
+    },
+
+    async changePassword(payload: ChangePasswordRequest): Promise<string> {
+      this.isLoading = true;
+      this.errorMessage = null;
+      try {
+        const res = await authApi.changePassword(payload);
+        if (this.user) {
+          this.user = normalizeUserFields({
+            ...this.user,
+            hasPassword: true,
+            has_password: true,
+          });
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('traceline_user', JSON.stringify(this.user));
+          }
+        }
+        return res.message;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to update password';
+        this.errorMessage = msg;
+        throw err;
+      } finally {
+        this.isLoading = false;
+      }
+    },
+
+    async deleteAccount(payload: DeleteAccountRequest): Promise<void> {
+      this.isLoading = true;
+      this.errorMessage = null;
+      try {
+        await authApi.deleteAccount(payload);
+        this.clearSession();
+        localStorage.removeItem('traceline_onboarding_skipped');
+        try {
+          useWorkspaceStore().$reset();
+        } catch {
+          // Workspace store accessed before Pinia was active
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to delete account';
         this.errorMessage = msg;
         throw err;
       } finally {

@@ -15,6 +15,10 @@ import type {
   MessageResponse,
   StandardErrorEnvelope,
   User,
+  SessionSummary,
+  UpdateProfileRequest,
+  ChangePasswordRequest,
+  DeleteAccountRequest,
 } from '@/types/schema';
 
 export class AuthApiError extends Error {
@@ -188,6 +192,46 @@ export class AuthApiClient {
     return request<MessageResponse>(`${this.baseURL}/avatar`, {
       method: 'DELETE',
       headers,
+    });
+  }
+
+  public async updateProfile(payload: UpdateProfileRequest): Promise<{ user: User }> {
+    return request<{ user: User }>(`${this.baseURL}/me`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public async changePassword(payload: ChangePasswordRequest): Promise<MessageResponse> {
+    return request<MessageResponse>(`${this.baseURL}/change-password`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public async listSessions(): Promise<SessionSummary[]> {
+    const res = await request<{ sessions: SessionSummary[] }>(`${this.baseURL}/sessions`, {
+      method: 'GET',
+    });
+    return res.sessions || [];
+  }
+
+  public async revokeSession(sessionId: string): Promise<MessageResponse> {
+    return request<MessageResponse>(`${this.baseURL}/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  public async revokeOtherSessions(): Promise<MessageResponse> {
+    return request<MessageResponse>(`${this.baseURL}/sessions`, {
+      method: 'DELETE',
+    });
+  }
+
+  public async deleteAccount(payload: DeleteAccountRequest): Promise<MessageResponse> {
+    return request<MessageResponse>(`${this.baseURL}/me`, {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
     });
   }
 

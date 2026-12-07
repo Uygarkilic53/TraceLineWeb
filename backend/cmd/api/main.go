@@ -160,6 +160,9 @@ func main() {
 	if roleCache != nil {
 		wsService.SetRoleCache(roleCache)
 	}
+	if dbPool == nil {
+		authService.SetAccountWorkspaceGuard(wsService.CheckAndTransferOwnershipOnUserDelete)
+	}
 	projService := project.NewService(projRepo)
 	projService.SetEventPublisher(eventPublisher)
 	issueService := issue.NewService(issueRepo)
@@ -178,6 +181,7 @@ func main() {
 	cycleController := controllers.NewCycleController(cycleService)
 	telemetryController := controllers.NewTelemetryController(telemetryService)
 	realtimeController := controllers.NewRealtimeController(ticketStore, hub, projService, cfg.AllowedOrigins)
+	contactController := controllers.NewContactController(mailer, cfg.ContactAdminEmail, tokenManager, redisClient)
 
 	e := echo.New()
 	e.HideBanner = true
@@ -194,6 +198,7 @@ func main() {
 		CycleController:     cycleController,
 		TelemetryController: telemetryController,
 		RealtimeController:  realtimeController,
+		ContactController:   contactController,
 		TokenValidator:      tokenManager,
 		TenantResolver:      wsService,
 		FrontendURL:         cfg.FrontendURL,

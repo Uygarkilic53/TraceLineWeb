@@ -61,6 +61,9 @@ type CreateIssueInput struct {
 	CycleID          *string
 	Priority         string
 	AssigneeID       *string
+	DueDate          *string
+	EstimatePoints   *int
+	LabelIDs         []string
 	ClientMutationID *string
 }
 
@@ -110,23 +113,37 @@ func (s *Service) CreateIssue(ctx context.Context, workspaceID, projectID, actor
 		validCycleID = &trimmed
 	}
 
+	dueDatePtr, err := parseOptionalDueDate(input.DueDate)
+	if err != nil {
+		return nil, err
+	}
+
+	if input.EstimatePoints != nil && (*input.EstimatePoints < 0 || *input.EstimatePoints > 100) {
+		return nil, fmt.Errorf("%w: estimate_points must be between 0 and 100", domain.ErrInvalidInput)
+	}
+
+	dedupedLabels := dedupeNonEmptyStrings(input.LabelIDs)
+
 	issueID := uuid.New().String()
 	now := time.Now()
 
 	iss := &domain.Issue{
-		ID:          issueID,
-		WorkspaceID: workspaceID,
-		ProjectID:   projectID,
-		ColumnID:    columnID,
-		CycleID:     validCycleID,
-		Title:       title,
-		Description: input.Description,
-		Priority:    priority,
-		AssigneeID:  validAssigneeID,
-		ReporterID:  actorUserID,
-		Version:     1,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:             issueID,
+		WorkspaceID:    workspaceID,
+		ProjectID:      projectID,
+		ColumnID:       columnID,
+		CycleID:        validCycleID,
+		Title:          title,
+		Description:    input.Description,
+		Priority:       priority,
+		AssigneeID:     validAssigneeID,
+		ReporterID:     actorUserID,
+		DueDate:        dueDatePtr,
+		EstimatePoints: input.EstimatePoints,
+		LabelIDs:       dedupedLabels,
+		Version:        1,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	logID := uuid.New().String()
@@ -433,17 +450,23 @@ func (s *Service) MoveIssue(ctx context.Context, workspaceID, actorUserID, issue
 
 // UpdateIssueInput holds partial update fields for editing an issue.
 type UpdateIssueInput struct {
-	Title            *string
-	SetDescription   bool
-	Description      *string
-	Priority         *string
-	SetAssigneeID    bool
-	AssigneeID       *string
-	SetCycleID       bool
-	CycleID          *string
-	ColumnID         *string
-	Version          int
-	ClientMutationID *string
+	Title             *string
+	SetDescription    bool
+	Description       *string
+	Priority          *string
+	SetAssigneeID     bool
+	AssigneeID        *string
+	SetCycleID        bool
+	CycleID           *string
+	ColumnID          *string
+	SetDueDate        bool
+	DueDate           *string
+	SetEstimatePoints bool
+	EstimatePoints    *int
+	SetLabelIDs       bool
+	LabelIDs          []string
+	Version           int
+	ClientMutationID  *string
 }
 
 // UpdateIssue validates partial update inputs and atomically updates the issue with OCC, WIP checks, and activity logging.
@@ -505,21 +528,45 @@ func (s *Service) UpdateIssue(ctx context.Context, workspaceID, actorUserID, iss
 		columnPtr = &trimmed
 	}
 
+	var dueDatePtr *time.Time
+	if input.SetDueDate {
+		var err error
+		dueDatePtr, err = parseOptionalDueDate(input.DueDate)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if input.SetEstimatePoints && input.EstimatePoints != nil && (*input.EstimatePoints < 0 || *input.EstimatePoints > 100) {
+		return nil, fmt.Errorf("%w: estimate_points must be between 0 and 100", domain.ErrInvalidInput)
+	}
+
+	var dedupedLabels []string
+	if input.SetLabelIDs {
+		dedupedLabels = dedupeNonEmptyStrings(input.LabelIDs)
+	}
+
 	updated, err := s.repo.UpdateIssueAtomic(ctx, UpdateIssueRepoInput{
-		WorkspaceID:    workspaceID,
-		IssueID:        id,
-		Title:          titlePtr,
-		SetDescription: input.SetDescription,
-		Description:    input.Description,
-		Priority:       priorityPtr,
-		SetAssigneeID:  input.SetAssigneeID,
-		AssigneeID:     assigneePtr,
-		SetCycleID:     input.SetCycleID,
-		CycleID:        cyclePtr,
-		ColumnID:       columnPtr,
-		Version:        input.Version,
-		ActorUserID:    actorUserID,
-		Now:            time.Now(),
+		WorkspaceID:       workspaceID,
+		IssueID:           id,
+		Title:             titlePtr,
+		SetDescription:    input.SetDescription,
+		Description:       input.Description,
+		Priority:          priorityPtr,
+		SetAssigneeID:     input.SetAssigneeID,
+		AssigneeID:        assigneePtr,
+		SetCycleID:        input.SetCycleID,
+		CycleID:           cyclePtr,
+		ColumnID:          columnPtr,
+		SetDueDate:        input.SetDueDate,
+		DueDate:           dueDatePtr,
+		SetEstimatePoints: input.SetEstimatePoints,
+		EstimatePoints:    input.EstimatePoints,
+		SetLabelIDs:       input.SetLabelIDs,
+		LabelIDs:          dedupedLabels,
+		Version:           input.Version,
+		ActorUserID:       actorUserID,
+		Now:               time.Now(),
 	})
 	if err != nil {
 		return nil, err
@@ -545,6 +592,15 @@ func (s *Service) UpdateIssue(ctx context.Context, workspaceID, actorUserID, iss
 		if columnPtr != nil {
 			changedFields = append(changedFields, "column_id")
 		}
+		if input.SetDueDate {
+			changedFields = append(changedFields, "due_date")
+		}
+		if input.SetEstimatePoints {
+			changedFields = append(changedFields, "estimate_points")
+		}
+		if input.SetLabelIDs {
+			changedFields = append(changedFields, "labels")
+		}
 
 		s.publishEvent(ctx, realtime.Event{
 			Event:            realtime.EventIssueUpdated,
@@ -561,4 +617,160 @@ func (s *Service) UpdateIssue(ctx context.Context, workspaceID, actorUserID, iss
 	}
 
 	return updated, nil
+}
+
+// ArchiveIssueInput holds parameters for archiving an issue.
+type ArchiveIssueInput struct {
+	Version          int
+	ClientMutationID *string
+}
+
+// RestoreIssueInput holds parameters for restoring an archived issue.
+type RestoreIssueInput struct {
+	Version          int
+	ColumnID         *string
+	ClientMutationID *string
+}
+
+// ListArchivedIssues returns archived issues for a workspace project ordered newest-archived first.
+func (s *Service) ListArchivedIssues(ctx context.Context, workspaceID, projectID, query string, limit, offset int) ([]*domain.IssueDetail, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return nil, fmt.Errorf("%w: project_id is required", domain.ErrInvalidInput)
+	}
+	return s.repo.ListArchivedIssues(ctx, workspaceID, pid, query, limit, offset)
+}
+
+// ArchiveIssue soft-archives an issue with OCC and publishes EventIssueArchived.
+func (s *Service) ArchiveIssue(ctx context.Context, workspaceID, actorUserID, issueID string, input ArchiveIssueInput) (*domain.IssueDetail, error) {
+	id := strings.TrimSpace(issueID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: issue_id is required", domain.ErrInvalidInput)
+	}
+	if input.Version < 1 {
+		return nil, fmt.Errorf("%w: version must be >= 1", domain.ErrInvalidInput)
+	}
+	archived, err := s.repo.ArchiveIssueAtomic(ctx, workspaceID, id, actorUserID, input.Version, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if archived != nil {
+		s.publishEvent(ctx, realtime.Event{
+			Event:            realtime.EventIssueArchived,
+			WorkspaceID:      workspaceID,
+			ProjectID:        archived.ProjectID,
+			ActorID:          actorUserID,
+			ClientMutationID: input.ClientMutationID,
+			Timestamp:        time.Now().UTC(),
+			Data: map[string]interface{}{
+				"issue_id": archived.ID,
+				"issue":    archived,
+			},
+		})
+	}
+	return archived, nil
+}
+
+// RestoreIssue restores an archived issue with OCC and WIP checks and publishes EventIssueRestored.
+func (s *Service) RestoreIssue(ctx context.Context, workspaceID, actorUserID, issueID string, input RestoreIssueInput) (*domain.IssueDetail, error) {
+	id := strings.TrimSpace(issueID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: issue_id is required", domain.ErrInvalidInput)
+	}
+	if input.Version < 1 {
+		return nil, fmt.Errorf("%w: version must be >= 1", domain.ErrInvalidInput)
+	}
+	var colPtr *string
+	if input.ColumnID != nil {
+		trimmed := strings.TrimSpace(*input.ColumnID)
+		if trimmed != "" {
+			colPtr = &trimmed
+		}
+	}
+	restored, err := s.repo.RestoreIssueAtomic(ctx, workspaceID, id, actorUserID, input.Version, colPtr, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if restored != nil {
+		s.publishEvent(ctx, realtime.Event{
+			Event:            realtime.EventIssueRestored,
+			WorkspaceID:      workspaceID,
+			ProjectID:        restored.ProjectID,
+			ActorID:          actorUserID,
+			ClientMutationID: input.ClientMutationID,
+			Timestamp:        time.Now().UTC(),
+			Data: map[string]interface{}{
+				"issue_id": restored.ID,
+				"issue":    restored,
+			},
+		})
+	}
+	return restored, nil
+}
+
+// DeleteIssue permanently deletes an issue while preserving a workspace audit log and publishing EventIssueDeleted.
+func (s *Service) DeleteIssue(ctx context.Context, workspaceID, actorUserID, issueID string, clientMutationID *string) (*domain.DeletedIssueInfo, error) {
+	id := strings.TrimSpace(issueID)
+	if id == "" {
+		return nil, fmt.Errorf("%w: issue_id is required", domain.ErrInvalidInput)
+	}
+	info, err := s.repo.DeleteIssueAtomic(ctx, workspaceID, id, actorUserID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if info != nil {
+		s.publishEvent(ctx, realtime.Event{
+			Event:            realtime.EventIssueDeleted,
+			WorkspaceID:      workspaceID,
+			ProjectID:        info.ProjectID,
+			ActorID:          actorUserID,
+			ClientMutationID: clientMutationID,
+			Timestamp:        time.Now().UTC(),
+			Data: map[string]interface{}{
+				"issue_id":  info.IssueID,
+				"column_id": info.ColumnID,
+				"key":       info.Key,
+			},
+		})
+	}
+	return info, nil
+}
+
+func parseOptionalDueDate(raw *string) (*time.Time, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		utc := t.UTC()
+		return &utc, nil
+	}
+	if t, err := time.Parse("2006-01-02", trimmed); err == nil {
+		utc := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		return &utc, nil
+	}
+	return nil, fmt.Errorf("%w: due_date must be YYYY-MM-DD or RFC3339 timestamp", domain.ErrInvalidInput)
+}
+
+func dedupeNonEmptyStrings(items []string) []string {
+	if len(items) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
 }

@@ -578,6 +578,103 @@ func (u *UnifiedMemoryRepository) DeclineInvitation(ctx context.Context, userID,
 	return nil
 }
 
+func (u *UnifiedMemoryRepository) UpdateWorkspace(ctx context.Context, workspaceID, name string, logoURL *string, clearLogo bool, log *domain.ActivityLog) (*domain.Workspace, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	ws, ok := u.workspacesByID[workspaceID]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	if name != "" {
+		ws.Name = name
+	}
+	if clearLogo {
+		ws.LogoURL = nil
+	} else if logoURL != nil {
+		v := *logoURL
+		ws.LogoURL = &v
+	}
+	ws.UpdatedAt = time.Now()
+	if log != nil {
+		logCopy := *log
+		u.activityLogs = append(u.activityLogs, &logCopy)
+	}
+	cpy := *ws
+	if ws.LogoURL != nil {
+		v := *ws.LogoURL
+		cpy.LogoURL = &v
+	}
+	return &cpy, nil
+}
+
+func (u *UnifiedMemoryRepository) DeleteWorkspace(ctx context.Context, workspaceID string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	ws, ok := u.workspacesByID[workspaceID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	delete(u.workspacesByID, workspaceID)
+	delete(u.workspacesSlug, ws.Slug)
+	for k := range u.members {
+		if strings.HasPrefix(k, workspaceID+":") {
+			delete(u.members, k)
+		}
+	}
+	for id, proj := range u.projects {
+		if proj.WorkspaceID == workspaceID {
+			delete(u.projects, id)
+		}
+	}
+	for id, col := range u.columns {
+		if col.WorkspaceID == workspaceID {
+			delete(u.columns, id)
+		}
+	}
+	for id, iss := range u.issues {
+		if iss.WorkspaceID == workspaceID {
+			delete(u.issues, id)
+		}
+	}
+	return nil
+}
+
+func (u *UnifiedMemoryRepository) CheckAndTransferOwnershipOnUserDelete(ctx context.Context, userID string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	for _, ws := range u.workspacesByID {
+		memKey := fmt.Sprintf("%s:%s", ws.ID, userID)
+		mem := u.members[memKey]
+		isOwner := ws.OwnerID == userID || (mem != nil && mem.Role == domain.RoleOwner)
+		if !isOwner {
+			continue
+		}
+		var earliest *domain.WorkspaceMember
+		for _, cand := range u.members {
+			if cand.WorkspaceID == ws.ID && cand.UserID != userID && cand.Role == domain.RoleOwner {
+				if earliest == nil || cand.JoinedAt.Before(earliest.JoinedAt) {
+					earliest = cand
+				}
+			}
+		}
+		if earliest == nil {
+			return domain.ErrSoleWorkspaceOwner
+		}
+		if ws.OwnerID == userID {
+			ws.OwnerID = earliest.UserID
+		}
+	}
+	for k, m := range u.members {
+		if m.UserID == userID {
+			delete(u.members, k)
+		}
+	}
+	return nil
+}
+
 // --- project.Repository implementation ---
 
 func (u *UnifiedMemoryRepository) CreateProjectWithColumns(ctx context.Context, p *domain.Project, cols []*domain.Column, log *domain.ActivityLog) error {
@@ -654,7 +751,7 @@ func (u *UnifiedMemoryRepository) GetIssuesByProjectID(ctx context.Context, work
 
 	var result []*domain.IssueDetail
 	for _, iss := range u.issues {
-		if iss.WorkspaceID == workspaceID && iss.ProjectID == projectID {
+		if iss.WorkspaceID == workspaceID && iss.ProjectID == projectID && iss.ArchivedAt == nil {
 			cpy := *iss
 			result = append(result, &cpy)
 		}
@@ -676,7 +773,73 @@ func (u *UnifiedMemoryRepository) GetWorkspaceLabels(ctx context.Context, worksp
 			result = append(result, &cpy)
 		}
 	}
+	sort.Slice(result, func(i, j int) bool {
+		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+	})
 	return result, nil
+}
+
+func (u *UnifiedMemoryRepository) CreateLabel(ctx context.Context, label *domain.Label) (*domain.Label, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	for _, existing := range u.labels {
+		if existing.WorkspaceID == label.WorkspaceID && strings.EqualFold(existing.Name, label.Name) {
+			return nil, domain.ErrLabelNameInUse
+		}
+	}
+	cpy := *label
+	u.labels[label.ID] = &cpy
+	ret := *label
+	return &ret, nil
+}
+
+func (u *UnifiedMemoryRepository) UpdateLabel(ctx context.Context, workspaceID, labelID string, name, colorHex *string, now time.Time) (*domain.Label, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	lbl, ok := u.labels[labelID]
+	if !ok || lbl.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+	if name != nil {
+		for _, other := range u.labels {
+			if other.ID != labelID && other.WorkspaceID == workspaceID && strings.EqualFold(other.Name, *name) {
+				return nil, domain.ErrLabelNameInUse
+			}
+		}
+		lbl.Name = *name
+	}
+	if colorHex != nil {
+		lbl.ColorHex = *colorHex
+	}
+	lbl.UpdatedAt = now
+	cpy := *lbl
+	return &cpy, nil
+}
+
+func (u *UnifiedMemoryRepository) DeleteLabel(ctx context.Context, workspaceID, labelID string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	lbl, ok := u.labels[labelID]
+	if !ok || lbl.WorkspaceID != workspaceID {
+		return domain.ErrNotFound
+	}
+	delete(u.labels, labelID)
+	for _, iss := range u.issues {
+		if iss.WorkspaceID != workspaceID || len(iss.Labels) == 0 {
+			continue
+		}
+		filtered := iss.Labels[:0]
+		for _, item := range iss.Labels {
+			if item != nil && item.ID != labelID {
+				filtered = append(filtered, item)
+			}
+		}
+		iss.Labels = filtered
+	}
+	return nil
 }
 
 func (u *UnifiedMemoryRepository) UpdateColumnWIPLimit(ctx context.Context, workspaceID, projectID, columnID string, wipLimit int, actorUserID string, now time.Time) (*domain.Column, error) {
@@ -697,6 +860,115 @@ func (u *UnifiedMemoryRepository) UpdateColumnWIPLimit(ctx context.Context, work
 
 	cpy := *c
 	return &cpy, nil
+}
+
+func (u *UnifiedMemoryRepository) UpdateProject(ctx context.Context, workspaceID, projectID string, name, description *string, clearDescription bool, actorUserID string, now time.Time) (*domain.Project, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	p, ok := u.projects[projectID]
+	if !ok || p.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+	if name != nil {
+		p.Name = *name
+	}
+	if clearDescription {
+		p.Description = nil
+	} else if description != nil {
+		v := *description
+		p.Description = &v
+	}
+	p.UpdatedAt = now
+	cpy := *p
+	return &cpy, nil
+}
+
+func (u *UnifiedMemoryRepository) DeleteProject(ctx context.Context, workspaceID, projectID string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	p, ok := u.projects[projectID]
+	if !ok || p.WorkspaceID != workspaceID {
+		return domain.ErrNotFound
+	}
+	delete(u.projects, projectID)
+	for id, col := range u.columns {
+		if col.WorkspaceID == workspaceID && col.ProjectID == projectID {
+			delete(u.columns, id)
+		}
+	}
+	for id, iss := range u.issues {
+		if iss.WorkspaceID == workspaceID && iss.ProjectID == projectID {
+			delete(u.issues, id)
+		}
+	}
+	return nil
+}
+
+func (u *UnifiedMemoryRepository) CreateColumn(ctx context.Context, col *domain.Column, actorUserID string) (*domain.Column, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	p, ok := u.projects[col.ProjectID]
+	if !ok || p.WorkspaceID != col.WorkspaceID {
+		return nil, domain.ErrNotFound
+	}
+	if col.Position == 0 {
+		maxPos := 0.0
+		for _, c := range u.columns {
+			if c.WorkspaceID == col.WorkspaceID && c.ProjectID == col.ProjectID && c.Position > maxPos {
+				maxPos = c.Position
+			}
+		}
+		col.Position = maxPos + 1000.0
+	}
+	cpy := *col
+	u.columns[col.ID] = &cpy
+	ret := *col
+	return &ret, nil
+}
+
+func (u *UnifiedMemoryRepository) UpdateColumn(ctx context.Context, workspaceID, projectID, columnID string, name, category *string, position *float64, wipLimit *int, actorUserID string, now time.Time) (*domain.Column, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	c, ok := u.columns[columnID]
+	if !ok || c.WorkspaceID != workspaceID || c.ProjectID != projectID {
+		return nil, domain.ErrNotFound
+	}
+	if name != nil {
+		c.Name = *name
+	}
+	if category != nil {
+		c.Category = *category
+	}
+	if position != nil {
+		c.Position = *position
+	}
+	if wipLimit != nil {
+		c.WipLimit = *wipLimit
+	}
+	c.UpdatedAt = now
+	cpy := *c
+	return &cpy, nil
+}
+
+func (u *UnifiedMemoryRepository) DeleteColumn(ctx context.Context, workspaceID, projectID, columnID, actorUserID string, now time.Time) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	c, ok := u.columns[columnID]
+	if !ok || c.WorkspaceID != workspaceID || c.ProjectID != projectID {
+		return domain.ErrNotFound
+	}
+	for _, iss := range u.issues {
+		if iss.WorkspaceID == workspaceID && iss.ProjectID == projectID && iss.ColumnID == columnID {
+			return domain.ErrColumnNotEmpty
+		}
+	}
+	delete(u.columns, columnID)
+	return nil
 }
 
 // --- issue.Repository implementation ---
@@ -740,13 +1012,29 @@ func (u *UnifiedMemoryRepository) CreateIssueAtomic(ctx context.Context, iss *do
 		}
 	}
 
+	var resolvedLabels []*domain.LabelSummary
+	for _, lid := range iss.LabelIDs {
+		lbl, ok := u.labels[lid]
+		if !ok || lbl.WorkspaceID != iss.WorkspaceID {
+			return "", 0, 0, fmt.Errorf("%w: label %s does not exist in this workspace", domain.ErrInvalidInput, lid)
+		}
+		resolvedLabels = append(resolvedLabels, &domain.LabelSummary{
+			ID:       lbl.ID,
+			Name:     lbl.Name,
+			ColorHex: lbl.ColorHex,
+		})
+	}
+	if resolvedLabels == nil {
+		resolvedLabels = []*domain.LabelSummary{}
+	}
+
 	p.IssueSeq++
 	newSeq := p.IssueSeq
 	iss.Number = newSeq
 
 	var maxPos float64
 	for _, existing := range u.issues {
-		if existing.WorkspaceID == iss.WorkspaceID && existing.ProjectID == iss.ProjectID && existing.ColumnID == iss.ColumnID {
+		if existing.WorkspaceID == iss.WorkspaceID && existing.ProjectID == iss.ProjectID && existing.ColumnID == iss.ColumnID && existing.ArchivedAt == nil {
 			if existing.Position > maxPos {
 				maxPos = existing.Position
 			}
@@ -784,7 +1072,7 @@ func (u *UnifiedMemoryRepository) CreateIssueAtomic(ctx context.Context, iss *do
 		UpdatedAt:      iss.UpdatedAt,
 		ColumnName:     colName,
 		ColumnCategory: colCat,
-		Labels:         []*domain.LabelSummary{},
+		Labels:         resolvedLabels,
 	}
 	u.issues[iss.ID] = detail
 
@@ -855,6 +1143,14 @@ func copyUnifiedIssueDetail(src *domain.IssueDetail) *domain.IssueDetail {
 	cpy.CycleID = copyUnifiedStrPtr(src.CycleID)
 	cpy.Description = copyUnifiedStrPtr(src.Description)
 	cpy.AssigneeID = copyUnifiedStrPtr(src.AssigneeID)
+	if src.EstimatePoints != nil {
+		v := *src.EstimatePoints
+		cpy.EstimatePoints = &v
+	}
+	if src.ArchivedAt != nil {
+		t := *src.ArchivedAt
+		cpy.ArchivedAt = &t
+	}
 	if src.Assignee != nil {
 		a := *src.Assignee
 		cpy.Assignee = &a
@@ -885,6 +1181,9 @@ func (u *UnifiedMemoryRepository) MoveIssueAtomic(ctx context.Context, input iss
 	if !ok || existing.WorkspaceID != input.WorkspaceID {
 		return nil, domain.ErrNotFound
 	}
+	if existing.ArchivedAt != nil {
+		return nil, fmt.Errorf("%w: cannot move an archived issue; restore it first", domain.ErrInvalidInput)
+	}
 
 	toCol, ok := u.columns[input.TargetColumnID]
 	if !ok || toCol.WorkspaceID != input.WorkspaceID || toCol.ProjectID != existing.ProjectID {
@@ -894,7 +1193,7 @@ func (u *UnifiedMemoryRepository) MoveIssueAtomic(ctx context.Context, input iss
 	if input.TargetColumnID != existing.ColumnID && toCol.WipLimit > 0 {
 		count := 0
 		for _, iss := range u.issues {
-			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == input.TargetColumnID {
+			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == input.TargetColumnID && iss.ArchivedAt == nil {
 				count++
 			}
 		}
@@ -925,7 +1224,7 @@ func (u *UnifiedMemoryRepository) MoveIssueAtomic(ctx context.Context, input iss
 
 	var colIssues []*domain.IssueDetail
 	for _, iss := range u.issues {
-		if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == toCol.ID {
+		if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == toCol.ID && iss.ArchivedAt == nil {
 			colIssues = append(colIssues, iss)
 		}
 	}
@@ -1026,7 +1325,7 @@ func (u *UnifiedMemoryRepository) UpdateIssueAtomic(ctx context.Context, input i
 		if col.WipLimit > 0 {
 			count := 0
 			for _, iss := range u.issues {
-				if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID {
+				if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil {
 					count++
 				}
 			}
@@ -1040,7 +1339,7 @@ func (u *UnifiedMemoryRepository) UpdateIssueAtomic(ctx context.Context, input i
 		}
 		var maxPos float64
 		for _, iss := range u.issues {
-			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.Position > maxPos {
+			if iss.WorkspaceID == input.WorkspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil && iss.Position > maxPos {
 				maxPos = iss.Position
 			}
 		}
@@ -1092,6 +1391,37 @@ func (u *UnifiedMemoryRepository) UpdateIssueAtomic(ctx context.Context, input i
 		existing.ColumnName = targetCol.Name
 		existing.ColumnCategory = targetCol.Category
 		existing.Position = newPos
+	}
+	if input.SetDueDate {
+		if input.DueDate != nil {
+			t := *input.DueDate
+			existing.DueDate = &t
+		} else {
+			existing.DueDate = nil
+		}
+	}
+	if input.SetEstimatePoints {
+		if input.EstimatePoints != nil {
+			v := *input.EstimatePoints
+			existing.EstimatePoints = &v
+		} else {
+			existing.EstimatePoints = nil
+		}
+	}
+	if input.SetLabelIDs {
+		nextLabels := make([]*domain.LabelSummary, 0, len(input.LabelIDs))
+		for _, lid := range input.LabelIDs {
+			lbl, ok := u.labels[lid]
+			if !ok || lbl.WorkspaceID != input.WorkspaceID {
+				return nil, fmt.Errorf("%w: label %s does not exist in this workspace", domain.ErrInvalidInput, lid)
+			}
+			nextLabels = append(nextLabels, &domain.LabelSummary{
+				ID:       lbl.ID,
+				Name:     lbl.Name,
+				ColorHex: lbl.ColorHex,
+			})
+		}
+		existing.Labels = nextLabels
 	}
 	existing.Version++
 	existing.UpdatedAt = input.Now
@@ -1174,6 +1504,210 @@ func (u *UnifiedMemoryRepository) UpdateIssueAtomic(ctx context.Context, input i
 	}
 
 	return copyUnifiedIssueDetail(existing), nil
+}
+
+func (u *UnifiedMemoryRepository) ListArchivedIssues(ctx context.Context, workspaceID, projectID, query string, limit, offset int) ([]*domain.IssueDetail, error) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+
+	p, ok := u.projects[projectID]
+	if !ok || p.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	var archived []*domain.IssueDetail
+	for _, iss := range u.issues {
+		if iss.WorkspaceID != workspaceID || iss.ProjectID != projectID || iss.ArchivedAt == nil {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(iss.Title), q) && !strings.Contains(strings.ToLower(iss.Key), q) {
+			continue
+		}
+		archived = append(archived, copyUnifiedIssueDetail(iss))
+	}
+	sort.Slice(archived, func(i, j int) bool {
+		if archived[i].ArchivedAt.Equal(*archived[j].ArchivedAt) {
+			return archived[i].ID < archived[j].ID
+		}
+		return archived[i].ArchivedAt.After(*archived[j].ArchivedAt)
+	})
+	if offset >= len(archived) {
+		return []*domain.IssueDetail{}, nil
+	}
+	end := len(archived)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return archived[offset:end], nil
+}
+
+func (u *UnifiedMemoryRepository) ArchiveIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, now time.Time) (*domain.IssueDetail, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	existing, ok := u.issues[issueID]
+	if !ok || existing.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+	if existing.Version != version {
+		return nil, &domain.ConflictError{CurrentIssue: copyUnifiedIssueDetail(existing)}
+	}
+	if existing.ArchivedAt == nil {
+		t := now.UTC()
+		existing.ArchivedAt = &t
+		existing.Version++
+		existing.UpdatedAt = now
+		issID := existing.ID
+		entID := existing.ID
+		var actorPtr *string
+		if strings.TrimSpace(actorID) != "" {
+			a := strings.TrimSpace(actorID)
+			actorPtr = &a
+		}
+		body := fmt.Sprintf("Archived %s", existing.Key)
+		u.activityLogs = append(u.activityLogs, &domain.ActivityLog{
+			ID:          uuid.New().String(),
+			WorkspaceID: workspaceID,
+			IssueID:     &issID,
+			EntityType:  "issue",
+			EntityID:    &entID,
+			ActorID:     actorPtr,
+			ActionType:  "ISSUE_ARCHIVED",
+			Body:        &body,
+			Metadata:    map[string]interface{}{"issue_key": existing.Key, "project_id": existing.ProjectID},
+			CreatedAt:   now,
+		})
+	}
+	return copyUnifiedIssueDetail(existing), nil
+}
+
+func (u *UnifiedMemoryRepository) RestoreIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, version int, columnID *string, now time.Time) (*domain.IssueDetail, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	existing, ok := u.issues[issueID]
+	if !ok || existing.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+
+	targetColID := existing.ColumnID
+	if columnID != nil && strings.TrimSpace(*columnID) != "" {
+		targetColID = strings.TrimSpace(*columnID)
+	}
+	col, ok := u.columns[targetColID]
+	if !ok || col.WorkspaceID != workspaceID || col.ProjectID != existing.ProjectID {
+		return nil, fmt.Errorf("%w: target column does not exist in this project", domain.ErrInvalidInput)
+	}
+	if existing.Version != version {
+		return nil, &domain.ConflictError{CurrentIssue: copyUnifiedIssueDetail(existing)}
+	}
+
+	if (existing.ArchivedAt != nil || targetColID != existing.ColumnID) && col.WipLimit > 0 {
+		count := 0
+		for _, iss := range u.issues {
+			if iss.WorkspaceID == workspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil && iss.ID != existing.ID {
+				count++
+			}
+		}
+		if _, err := domain.CheckWIPLimit(count, col.WipLimit, domain.WIPPolicyStrict); err != nil {
+			return nil, &domain.WIPLimitError{
+				ColumnID:   col.ID,
+				ColumnName: col.Name,
+				WIPLimit:   col.WipLimit,
+			}
+		}
+	}
+
+	if targetColID != existing.ColumnID {
+		var maxPos float64
+		for _, iss := range u.issues {
+			if iss.WorkspaceID == workspaceID && iss.ProjectID == existing.ProjectID && iss.ColumnID == col.ID && iss.ArchivedAt == nil && iss.Position > maxPos {
+				maxPos = iss.Position
+			}
+		}
+		existing.ColumnID = col.ID
+		existing.ColumnName = col.Name
+		existing.ColumnCategory = col.Category
+		existing.Position = maxPos + domain.InitialPositionOffset
+	}
+
+	if existing.ArchivedAt != nil {
+		existing.ArchivedAt = nil
+		existing.Version++
+		existing.UpdatedAt = now
+		issID := existing.ID
+		entID := existing.ID
+		var actorPtr *string
+		if strings.TrimSpace(actorID) != "" {
+			a := strings.TrimSpace(actorID)
+			actorPtr = &a
+		}
+		body := fmt.Sprintf("Restored %s to %s", existing.Key, col.Name)
+		u.activityLogs = append(u.activityLogs, &domain.ActivityLog{
+			ID:          uuid.New().String(),
+			WorkspaceID: workspaceID,
+			IssueID:     &issID,
+			EntityType:  "issue",
+			EntityID:    &entID,
+			ActorID:     actorPtr,
+			ActionType:  "ISSUE_RESTORED",
+			Body:        &body,
+			Metadata:    map[string]interface{}{"issue_key": existing.Key, "column_id": col.ID, "column_name": col.Name, "project_id": existing.ProjectID},
+			CreatedAt:   now,
+		})
+	}
+	return copyUnifiedIssueDetail(existing), nil
+}
+
+func (u *UnifiedMemoryRepository) DeleteIssueAtomic(ctx context.Context, workspaceID, issueID, actorID string, now time.Time) (*domain.DeletedIssueInfo, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	existing, ok := u.issues[issueID]
+	if !ok || existing.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+	info := &domain.DeletedIssueInfo{
+		IssueID:     existing.ID,
+		WorkspaceID: existing.WorkspaceID,
+		ProjectID:   existing.ProjectID,
+		ColumnID:    existing.ColumnID,
+		Key:         existing.Key,
+		Title:       existing.Title,
+	}
+	entID := existing.ID
+	var actorPtr *string
+	if strings.TrimSpace(actorID) != "" {
+		a := strings.TrimSpace(actorID)
+		actorPtr = &a
+	}
+	body := fmt.Sprintf("Permanently deleted %s (%s)", existing.Key, existing.Title)
+	u.activityLogs = append(u.activityLogs, &domain.ActivityLog{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		IssueID:     nil,
+		EntityType:  "issue",
+		EntityID:    &entID,
+		ActorID:     actorPtr,
+		ActionType:  "ISSUE_DELETED",
+		Body:        &body,
+		Metadata: map[string]interface{}{
+			"key":        existing.Key,
+			"issue_key":  existing.Key,
+			"title":      existing.Title,
+			"project_id": existing.ProjectID,
+			"column_id":  existing.ColumnID,
+		},
+		CreatedAt: now,
+	})
+	delete(u.issues, issueID)
+	for cid, c := range u.comments {
+		if c.WorkspaceID == workspaceID && c.IssueID == issueID {
+			delete(u.comments, cid)
+		}
+	}
+	return info, nil
 }
 
 // --- Test Fixtures & Harness ---

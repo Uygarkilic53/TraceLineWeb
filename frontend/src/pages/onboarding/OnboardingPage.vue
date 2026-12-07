@@ -15,7 +15,7 @@ import {
 import LoadingSpinner from '@/components/LoadingSpinner.vue';
 import TracelineIcon from '@/components/TracelineIcon.vue';
 import type { WorkspaceInvitation } from '@/types/schema';
-import { ArrowRight, Sparkles, Bell, Check, X } from 'lucide-vue-next';
+import { ArrowRight, Sparkles, Bell, Check, X, LogOut } from 'lucide-vue-next';
 
 const router = useRouter();
 const workspaceStore = useWorkspaceStore();
@@ -136,10 +136,29 @@ function handleSkip(): void {
   workspaceStore.skipOnboarding();
   router.push('/board');
 }
+
+async function handleSignOut(): Promise<void> {
+  await authStore.logout();
+  router.push('/auth');
+}
 </script>
 
 <template>
-  <div class="min-h-screen bg-surface flex flex-col items-center justify-center p-6 text-on-surface">
+  <div class="min-h-screen bg-surface flex flex-col items-center justify-center p-6 text-on-surface relative">
+    <div class="fixed top-4 right-4 z-20 flex items-center gap-3">
+      <span class="hidden sm:inline text-xs text-on-surface-variant">
+        Signed in as <span class="font-medium text-on-surface">{{ authStore.userEmail || authStore.displayName }}</span>
+      </span>
+      <button
+        type="button"
+        data-testid="onboarding-signout-btn"
+        @click="handleSignOut"
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-low hover:bg-surface-container-high border border-outline-variant/25 text-xs font-medium text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+      >
+        <LogOut class="w-3.5 h-3.5 shrink-0" />
+        <span>Sign Out</span>
+      </button>
+    </div>
     <div class="w-full max-w-md flex flex-col gap-8 animate-in fade-in duration-300">
       <!-- Brand & Welcome Hero -->
       <div class="flex flex-col items-center text-center gap-3">

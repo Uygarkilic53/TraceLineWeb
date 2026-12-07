@@ -13,6 +13,8 @@ type User struct {
 	Email        string    `json:"email"`
 	PasswordHash string    `json:"-"`
 	FullName     string    `json:"full_name"`
+	RoleTitle    string    `json:"role_title"`
+	Timezone     string    `json:"timezone"`
 	AvatarURL    *string   `json:"avatar_url"`
 	AuthProvider string    `json:"auth_provider"`
 	OAuthID      *string   `json:"oauth_id,omitempty"`
@@ -27,8 +29,18 @@ func (u User) MarshalJSON() ([]byte, error) {
 	if provider == "" {
 		provider = "local"
 	}
+	tz := u.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
+	alias := (Alias)(u)
+	alias.Timezone = tz
+	hasPassword := u.PasswordHash != ""
 	return json.Marshal(&struct {
 		FullNameCamel     string  `json:"fullName,omitempty"`
+		RoleTitleCamel    string  `json:"roleTitle"`
+		HasPassword       bool    `json:"has_password"`
+		HasPasswordCamel  bool    `json:"hasPassword"`
 		AvatarURLCamel    *string `json:"avatarUrl,omitempty"`
 		AuthProviderCamel string  `json:"authProvider,omitempty"`
 		OAuthIDCamel      *string `json:"oauthId,omitempty"`
@@ -37,12 +49,15 @@ func (u User) MarshalJSON() ([]byte, error) {
 		Alias
 	}{
 		FullNameCamel:     u.FullName,
+		RoleTitleCamel:    u.RoleTitle,
+		HasPassword:       hasPassword,
+		HasPasswordCamel:  hasPassword,
 		AvatarURLCamel:    u.AvatarURL,
 		AuthProviderCamel: provider,
 		OAuthIDCamel:      u.OAuthID,
 		CreatedAtCamel:    u.CreatedAt.Format(time.RFC3339),
 		UpdatedAtCamel:    u.UpdatedAt.Format(time.RFC3339),
-		Alias:             (Alias)(u),
+		Alias:             alias,
 	})
 }
 
@@ -51,6 +66,8 @@ func (u *User) UnmarshalJSON(data []byte) error {
 	type Alias User
 	aux := &struct {
 		FullNameCamel     string  `json:"fullName"`
+		RoleTitleCamel    string  `json:"roleTitle"`
+		TimezoneCamel     string  `json:"timezoneCamel"`
 		AvatarURLCamel    *string `json:"avatarUrl"`
 		AuthProviderCamel string  `json:"authProvider"`
 		OAuthIDCamel      *string `json:"oauthId"`
@@ -63,6 +80,16 @@ func (u *User) UnmarshalJSON(data []byte) error {
 	}
 	if u.FullName == "" && aux.FullNameCamel != "" {
 		u.FullName = aux.FullNameCamel
+	}
+	if u.RoleTitle == "" && aux.RoleTitleCamel != "" {
+		u.RoleTitle = aux.RoleTitleCamel
+	}
+	if u.Timezone == "" {
+		if aux.TimezoneCamel != "" {
+			u.Timezone = aux.TimezoneCamel
+		} else {
+			u.Timezone = "UTC"
+		}
 	}
 	if u.AvatarURL == nil && aux.AvatarURLCamel != nil {
 		u.AvatarURL = aux.AvatarURLCamel
@@ -112,9 +139,43 @@ type RefreshTokenRecord struct {
 	UserID    string
 	FamilyID  string
 	TokenHash string
+	UserAgent string
+	IPAddress string
 	ExpiresAt time.Time
 	RevokedAt *time.Time
 	CreatedAt time.Time
+}
+
+// SessionSummary represents an active refresh-token-backed user session for display/revocation.
+type SessionSummary struct {
+	ID        string    `json:"id"`
+	FamilyID  string    `json:"family_id"`
+	UserAgent string    `json:"user_agent"`
+	IPAddress string    `json:"ip_address"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	IsCurrent bool      `json:"is_current"`
+}
+
+func (s SessionSummary) MarshalJSON() ([]byte, error) {
+	type Alias SessionSummary
+	return json.Marshal(&struct {
+		FamilyIDCamel  string `json:"familyId"`
+		UserAgentCamel string `json:"userAgent"`
+		IPAddressCamel string `json:"ipAddress"`
+		CreatedAtCamel string `json:"createdAt"`
+		ExpiresAtCamel string `json:"expiresAt"`
+		IsCurrentCamel bool   `json:"isCurrent"`
+		Alias
+	}{
+		FamilyIDCamel:  s.FamilyID,
+		UserAgentCamel: s.UserAgent,
+		IPAddressCamel: s.IPAddress,
+		CreatedAtCamel: s.CreatedAt.Format(time.RFC3339),
+		ExpiresAtCamel: s.ExpiresAt.Format(time.RFC3339),
+		IsCurrentCamel: s.IsCurrent,
+		Alias:          (Alias)(s),
+	})
 }
 
 // IsRevoked checks whether the token has already been invalidated.

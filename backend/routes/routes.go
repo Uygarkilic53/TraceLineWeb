@@ -22,6 +22,7 @@ type RouterConfig struct {
 	CycleController     *controllers.CycleController
 	TelemetryController *controllers.TelemetryController
 	RealtimeController  *controllers.RealtimeController
+	ContactController   *controllers.ContactController
 	TokenValidator      middleware.TokenValidator
 	TenantResolver      middleware.TenantResolver
 	FrontendURL         string
@@ -69,6 +70,9 @@ func SetupRoutes(e *echo.Echo, cfg RouterConfig) {
 	api := e.Group("/api/v1")
 	if cfg.AuthController != nil {
 		RegisterAuthRoutes(api.Group("/auth"), cfg.AuthController, cfg.TokenValidator)
+	}
+	if cfg.ContactController != nil {
+		api.POST("/contact", cfg.ContactController.SubmitContact)
 	}
 
 	if cfg.WorkspaceController != nil && cfg.ProjectController != nil && cfg.IssueController != nil && cfg.TenantResolver != nil && cfg.TokenValidator != nil {

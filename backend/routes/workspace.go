@@ -28,10 +28,13 @@ func RegisterWorkspaceRoutes(
 	// Tenant-scoped routes under /api/v1/workspaces/:slug
 	tenant := api.Group("/workspaces/:slug", authMiddleware, middleware.TenantMiddleware(tenantResolver))
 
-	// Workspace details
+	// Workspace details & lifecycle
 	tenant.GET("", wsCtrl.GetWorkspace)
+	tenant.PATCH("", wsCtrl.UpdateWorkspace, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
+	tenant.DELETE("", wsCtrl.DeleteWorkspace, middleware.RBACMiddleware(domain.RoleOwner))
 
-	// Workspace members administration (restricted to owner and admin)
+	// Workspace members administration
+	tenant.DELETE("/members/me", wsCtrl.LeaveWorkspace)
 	tenant.POST("/members", wsCtrl.AddMember, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
 	tenant.PATCH("/members/:userId", wsCtrl.UpdateMemberRole, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
 	tenant.DELETE("/members/:userId", wsCtrl.RemoveMember, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
@@ -44,14 +47,28 @@ func RegisterWorkspaceRoutes(
 	// Projects
 	tenant.POST("/projects", projCtrl.CreateProject, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
 	tenant.GET("/projects", projCtrl.ListProjects)
+	tenant.PATCH("/projects/:projectId", projCtrl.UpdateProject, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
+	tenant.DELETE("/projects/:projectId", projCtrl.DeleteProject, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
 	tenant.GET("/projects/:projectId/board", projCtrl.GetBoard)
-	tenant.PATCH("/projects/:projectId/columns/:columnId", projCtrl.UpdateColumnWIPLimit, middleware.RBACMiddleware(domain.RoleOwner))
+	tenant.POST("/projects/:projectId/columns", projCtrl.CreateColumn, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
+	tenant.PATCH("/projects/:projectId/columns/:columnId", projCtrl.UpdateColumn, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
+	tenant.DELETE("/projects/:projectId/columns/:columnId", projCtrl.DeleteColumn, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
+
+	// Labels
+	tenant.GET("/labels", projCtrl.ListLabels)
+	tenant.POST("/labels", projCtrl.CreateLabel, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
+	tenant.PATCH("/labels/:labelId", projCtrl.UpdateLabel, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
+	tenant.DELETE("/labels/:labelId", projCtrl.DeleteLabel, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
 
 	// Issues
 	tenant.POST("/projects/:projectId/issues", issueCtrl.CreateIssue, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
+	tenant.GET("/projects/:projectId/issues/archived", issueCtrl.ListArchivedIssues)
 	tenant.GET("/issues/:issueId", issueCtrl.GetIssue)
 	tenant.PATCH("/issues/:issueId/move", issueCtrl.MoveIssue, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
 	tenant.PATCH("/issues/:issueId", issueCtrl.UpdateIssue, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
+	tenant.POST("/issues/:issueId/archive", issueCtrl.ArchiveIssue, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
+	tenant.POST("/issues/:issueId/restore", issueCtrl.RestoreIssue, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))
+	tenant.DELETE("/issues/:issueId", issueCtrl.DeleteIssue, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin))
 
 	// Issue Comments
 	tenant.POST("/issues/:issueId/comments", issueCtrl.CreateComment, middleware.RBACMiddleware(domain.RoleOwner, domain.RoleAdmin, domain.RoleMember))

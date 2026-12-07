@@ -8,6 +8,7 @@ import {
   COOKIE_CONSENT_STORAGE_KEY,
 } from '@/stores/cookieConsentStore';
 import CookieConsentModal from '@/components/CookieConsentModal.vue';
+import ContactWidget from '@/components/ContactWidget.vue';
 
 const router = useRouter();
 const boardStore = useBoardStore();
@@ -26,7 +27,7 @@ async function handleStorageChange(e: StorageEvent): Promise<void> {
 
   if (!token) {
     authStore.clearSession();
-    if (router.currentRoute.value.meta?.guestOnly !== true) {
+    if (router.currentRoute.value.meta?.requiresAuth !== false) {
       await router.replace('/auth');
     }
     return;
@@ -35,7 +36,7 @@ async function handleStorageChange(e: StorageEvent): Promise<void> {
   const authenticated = await authStore.ensureAuthenticated();
   if (authenticated && router.currentRoute.value.meta?.guestOnly === true) {
     await router.replace('/board');
-  } else if (!authenticated && !authStore.isAuthenticated && router.currentRoute.value.meta?.guestOnly !== true) {
+  } else if (!authenticated && !authStore.isAuthenticated && router.currentRoute.value.meta?.requiresAuth !== false) {
     await router.replace('/auth');
   }
 }
@@ -64,5 +65,6 @@ onUnmounted(() => {
   <div class="min-h-screen bg-surface text-on-surface">
     <router-view />
     <CookieConsentModal />
+    <ContactWidget />
   </div>
 </template>

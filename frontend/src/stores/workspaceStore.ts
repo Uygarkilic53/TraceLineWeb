@@ -19,10 +19,15 @@ import {
   getNotifications as apiGetNotifications,
   acceptWorkspaceInvitation as apiAcceptWorkspaceInvitation,
   declineWorkspaceInvitation as apiDeclineWorkspaceInvitation,
+  updateWorkspace as apiUpdateWorkspace,
+  leaveWorkspace as apiLeaveWorkspace,
+  deleteWorkspace as apiDeleteWorkspace,
 } from '@/api/workspace';
 import {
   createProject as apiCreateProject,
   getProjects as apiGetProjects,
+  updateProject as apiUpdateProject,
+  deleteProject as apiDeleteProject,
   type CreateProjectData,
 } from '@/api/project';
 import type {
@@ -34,6 +39,8 @@ import type {
   WorkspaceRole,
   WorkspaceInvitation,
   AcceptInvitationResult,
+  UpdateWorkspaceRequest,
+  UpdateProjectRequest,
 } from '@/types/schema';
 
 export interface WorkspaceState {
@@ -509,6 +516,62 @@ export const useWorkspaceStore = defineStore('workspace', {
     async declineInvitation(invitationId: string): Promise<void> {
       await apiDeclineWorkspaceInvitation(invitationId);
       this.notifications = this.notifications.filter((inv) => inv.id !== invitationId);
+    },
+
+    async updateWorkspace(slug: string, payload: UpdateWorkspaceRequest): Promise<Workspace> {
+      const updated = await apiUpdateWorkspace(slug, payload);
+      this.workspaces = this.workspaces.map((w) =>
+        w.slug === slug || w.id === updated.id ? { ...w, ...updated } : w
+      );
+      if (this.currentWorkspace && (this.currentWorkspace.slug === slug || this.currentWorkspace.id === updated.id)) {
+        this.currentWorkspace = { ...this.currentWorkspace, ...updated };
+      }
+      return updated;
+    },
+
+    async leaveWorkspace(slug: string): Promise<void> {
+      await apiLeaveWorkspace(slug);
+      this.workspaces = this.workspaces.filter((w) => w.slug !== slug);
+      if (this.currentWorkspace?.slug === slug) {
+        const next = this.workspaces[0] || null;
+        this.currentWorkspace = next;
+        this.currentRole = next ? next.role : null;
+        this.projects = [];
+        this.currentProject = null;
+        this.members = [];
+        this.invitations = [];
+      }
+    },
+
+    async deleteWorkspace(slug: string, confirmSlug: string): Promise<void> {
+      await apiDeleteWorkspace(slug, confirmSlug);
+      this.workspaces = this.workspaces.filter((w) => w.slug !== slug);
+      if (this.currentWorkspace?.slug === slug) {
+        const next = this.workspaces[0] || null;
+        this.currentWorkspace = next;
+        this.currentRole = next ? next.role : null;
+        this.projects = [];
+        this.currentProject = null;
+        this.members = [];
+        this.invitations = [];
+      }
+    },
+
+    async updateProject(slug: string, projectId: string, payload: UpdateProjectRequest): Promise<Project> {
+      const updated = await apiUpdateProject(slug, projectId, payload);
+      this.projects = this.projects.map((p) => (p.id === updated.id ? { ...p, ...updated } : p));
+      if (this.currentProject?.id === updated.id) {
+        this.currentProject = { ...this.currentProject, ...updated };
+      }
+      return updated;
+    },
+
+    async deleteProject(slug: string, projectId: string): Promise<void> {
+      await apiDeleteProject(slug, projectId);
+      this.projects = this.projects.filter((p) => p.id !== projectId);
+      if (this.currentProject?.id === projectId) {
+        this.currentProject = this.projects[0] || null;
+      }
     },
   },
 });

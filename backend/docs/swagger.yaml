@@ -13,6 +13,14 @@ definitions:
         example: member
         type: string
     type: object
+  controllers.ArchiveIssueRequest:
+    properties:
+      client_mutation_id:
+        type: string
+      version:
+        example: 1
+        type: integer
+    type: object
   controllers.AuthResponse:
     properties:
       access_token:
@@ -31,6 +39,13 @@ definitions:
       user:
         $ref: '#/definitions/domain.User'
     type: object
+  controllers.ChangePasswordRequest:
+    properties:
+      current_password:
+        type: string
+      new_password:
+        type: string
+    type: object
   controllers.CommentRequest:
     properties:
       body:
@@ -39,6 +54,38 @@ definitions:
       client_mutation_id:
         example: mut-123
         type: string
+    type: object
+  controllers.ContactSubmitRequest:
+    properties:
+      email:
+        type: string
+      message:
+        type: string
+      name:
+        type: string
+      page_url:
+        type: string
+      reason:
+        type: string
+      subject:
+        type: string
+      website:
+        type: string
+      workspace_slug:
+        type: string
+    type: object
+  controllers.CreateColumnRequest:
+    properties:
+      category:
+        type: string
+      client_mutation_id:
+        type: string
+      name:
+        type: string
+      position:
+        type: number
+      wip_limit:
+        type: integer
     type: object
   controllers.CreateCycleRequest:
     properties:
@@ -88,6 +135,16 @@ definitions:
       description:
         example: Detailed breakdown of JWT refresh tokens
         type: string
+      due_date:
+        example: "2026-12-31"
+        type: string
+      estimate_points:
+        example: 5
+        type: integer
+      label_ids:
+        items:
+          type: string
+        type: array
       priority:
         enum:
         - urgent
@@ -99,6 +156,15 @@ definitions:
         type: string
       title:
         example: Implement authentication flow
+        type: string
+    type: object
+  controllers.CreateLabelRequest:
+    properties:
+      color_hex:
+        example: '#4F46E5'
+        type: string
+      name:
+        example: Backend
         type: string
     type: object
   controllers.CreateProjectRequest:
@@ -128,12 +194,33 @@ definitions:
         example: Invitation declined
         type: string
     type: object
+  controllers.DeleteAccountRequest:
+    properties:
+      confirmation:
+        type: string
+      password:
+        type: string
+    type: object
   controllers.DeleteAvatarResponse:
     properties:
       message:
         type: string
       user:
         $ref: '#/definitions/domain.User'
+    type: object
+  controllers.DeleteIssueResponse:
+    properties:
+      issue_id:
+        type: string
+      message:
+        type: string
+    type: object
+  controllers.DeleteWorkspaceRequest:
+    properties:
+      confirm_slug:
+        type: string
+      confirmSlug:
+        type: string
     type: object
   controllers.ForgotPasswordRequest:
     properties:
@@ -237,13 +324,34 @@ definitions:
       token:
         type: string
     type: object
-  controllers.UpdateColumnWIPLimitRequest:
+  controllers.RestoreIssueRequest:
     properties:
       client_mutation_id:
-        example: mut-123
         type: string
+      column_id:
+        type: string
+      version:
+        example: 2
+        type: integer
+    type: object
+  controllers.SessionsListResponse:
+    properties:
+      sessions:
+        items:
+          $ref: '#/definitions/domain.SessionSummary'
+        type: array
+    type: object
+  controllers.UpdateColumnRequest:
+    properties:
+      category:
+        type: string
+      client_mutation_id:
+        type: string
+      name:
+        type: string
+      position:
+        type: number
       wip_limit:
-        example: 3
         type: integer
     type: object
   controllers.UpdateCycleRequest:
@@ -282,6 +390,16 @@ definitions:
       description:
         example: Updated JWT refresh breakdown
         type: string
+      due_date:
+        example: "2026-12-31"
+        type: string
+      estimate_points:
+        example: 5
+        type: integer
+      label_ids:
+        items:
+          type: string
+        type: array
       priority:
         enum:
         - urgent
@@ -298,6 +416,13 @@ definitions:
         example: 1
         type: integer
     type: object
+  controllers.UpdateLabelRequest:
+    properties:
+      color_hex:
+        type: string
+      name:
+        type: string
+    type: object
   controllers.UpdateMemberRoleRequest:
     properties:
       role:
@@ -307,6 +432,33 @@ definitions:
         - member
         - viewer
         example: admin
+        type: string
+    type: object
+  controllers.UpdateProfileRequest:
+    properties:
+      full_name:
+        type: string
+      role_title:
+        type: string
+      timezone:
+        type: string
+    type: object
+  controllers.UpdateProjectRequest:
+    properties:
+      description:
+        type: string
+      name:
+        type: string
+    type: object
+  controllers.UpdateWorkspaceRequest:
+    properties:
+      clear_logo:
+        type: boolean
+      logo_url:
+        example: https://example.com/logo.png
+        type: string
+      name:
+        example: Acme Engineering
         type: string
     type: object
   domain.AcceptInvitationResult:
@@ -522,6 +674,8 @@ definitions:
     type: object
   domain.IssueDetail:
     properties:
+      archived_at:
+        type: string
       assignee:
         $ref: '#/definitions/domain.UserSummary'
       assignee_id:
@@ -695,6 +849,23 @@ definitions:
           $ref: '#/definitions/domain.ColumnWipMetric'
         type: array
     type: object
+  domain.SessionSummary:
+    properties:
+      created_at:
+        type: string
+      expires_at:
+        type: string
+      family_id:
+        type: string
+      id:
+        type: string
+      ip_address:
+        type: string
+      is_current:
+        type: boolean
+      user_agent:
+        type: string
+    type: object
   domain.User:
     properties:
       auth_provider:
@@ -710,6 +881,10 @@ definitions:
       id:
         type: string
       oauth_id:
+        type: string
+      role_title:
+        type: string
+      timezone:
         type: string
       updated_at:
         type: string
@@ -922,6 +1097,39 @@ paths:
       summary: Upload user avatar image
       tags:
       - auth
+  /api/v1/auth/change-password:
+    post:
+      consumes:
+      - application/json
+      description: Verifies current password (when set), sets new Argon2id hash, and
+        revokes all other active sessions.
+      parameters:
+      - description: Change password payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.ChangePasswordRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.MessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Change user password
+      tags:
+      - auth
   /api/v1/auth/forgot-password:
     post:
       consumes:
@@ -995,6 +1203,42 @@ paths:
       tags:
       - auth
   /api/v1/auth/me:
+    delete:
+      consumes:
+      - application/json
+      description: Permanently deletes the authenticated user account after password
+        and confirmation checks, preventing orphaned single-owner workspaces.
+      parameters:
+      - description: Account deletion payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.DeleteAccountRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.MessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Permanently delete user account
+      tags:
+      - auth
     get:
       description: Returns the profile details for the user identified by the Bearer
         access token.
@@ -1017,6 +1261,39 @@ paths:
       security:
       - Bearer: []
       summary: Get currently authenticated user profile
+      tags:
+      - auth
+    patch:
+      consumes:
+      - application/json
+      description: Updates full_name, role_title, and/or timezone for the authenticated
+        user.
+      parameters:
+      - description: Profile update payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.UpdateProfileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Update current user profile
       tags:
       - auth
   /api/v1/auth/oauth/{provider}:
@@ -1201,6 +1478,110 @@ paths:
       summary: Reset user password
       tags:
       - auth
+  /api/v1/auth/sessions:
+    delete:
+      description: Revokes every active session except the caller's current refresh
+        token family.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.MessageResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Revoke all other sessions
+      tags:
+      - auth
+    get:
+      description: Lists all active non-revoked refresh token sessions for the authenticated
+        user.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.SessionsListResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: List active sessions
+      tags:
+      - auth
+  /api/v1/auth/sessions/{sessionId}:
+    delete:
+      description: Revokes a single refresh token session family owned by the current
+        user.
+      parameters:
+      - description: Session ID
+        in: path
+        name: sessionId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.MessageResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Revoke a specific session
+      tags:
+      - auth
+  /api/v1/contact:
+    post:
+      consumes:
+      - application/json
+      description: Public endpoint allowing guests and signed-in users to send a one-way
+        support message to Traceline admins via SMTP.
+      parameters:
+      - description: Contact submission payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.ContactSubmitRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/controllers.MessageResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      summary: Submit a contact support message
+      tags:
+      - contact
   /api/v1/notifications:
     get:
       consumes:
@@ -1376,6 +1757,44 @@ paths:
       tags:
       - workspaces
   /api/v1/workspaces/{slug}:
+    delete:
+      consumes:
+      - application/json
+      description: Permanently deletes the workspace and all nested projects/issues
+        after slug confirmation. Restricted strictly to owner role.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Slug confirmation payload
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/controllers.DeleteWorkspaceRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: Workspace deleted
+        "400":
+          description: Confirmation slug mismatch
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: 'Forbidden: owner required'
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Permanently delete a workspace
+      tags:
+      - workspaces
     get:
       consumes:
       - application/json
@@ -1413,6 +1832,51 @@ paths:
       security:
       - Bearer: []
       summary: Get workspace metadata and member list
+      tags:
+      - workspaces
+    patch:
+      consumes:
+      - application/json
+      description: Updates workspace name and/or logo URL. Restricted to owner and
+        admin roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Workspace Update Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.UpdateWorkspaceRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.Workspace'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Workspace not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Update workspace settings
       tags:
       - workspaces
   /api/v1/workspaces/{slug}/activity:
@@ -1754,6 +2218,50 @@ paths:
       tags:
       - workspaces
   /api/v1/workspaces/{slug}/issues/{issueId}:
+    delete:
+      consumes:
+      - application/json
+      description: Permanently removes an issue and its comments while preserving
+        an immutable workspace audit log. Restricted to owner and admin roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Issue UUID
+        in: path
+        name: issueId
+        required: true
+        type: string
+      - description: Optional client mutation UUID for WS echo suppression
+        in: query
+        name: client_mutation_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/controllers.DeleteIssueResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Issue or workspace not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Permanently delete an issue
+      tags:
+      - issues
     get:
       consumes:
       - application/json
@@ -1860,6 +2368,62 @@ paths:
       security:
       - Bearer: []
       summary: Partially update an issue
+      tags:
+      - issues
+  /api/v1/workspaces/{slug}/issues/{issueId}/archive:
+    post:
+      consumes:
+      - application/json
+      description: Archives an issue with OCC version check, logs ISSUE_ARCHIVED,
+        and broadcasts ISSUE_ARCHIVED over WebSockets. Restricted to owner, admin,
+        and member roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Issue UUID
+        in: path
+        name: issueId
+        required: true
+        type: string
+      - description: Archive Issue Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.ArchiveIssueRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.IssueDetail'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Issue or workspace not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "409":
+          description: Version conflict (OCC)
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Soft-archive an issue
       tags:
       - issues
   /api/v1/workspaces/{slug}/issues/{issueId}/comments:
@@ -2082,6 +2646,241 @@ paths:
       summary: Move or reorder an issue
       tags:
       - issues
+  /api/v1/workspaces/{slug}/issues/{issueId}/restore:
+    post:
+      consumes:
+      - application/json
+      description: Restores a soft-archived issue back to the board with OCC version
+        check and destination WIP limit enforcement. Restricted to owner, admin, and
+        member roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Issue UUID
+        in: path
+        name: issueId
+        required: true
+        type: string
+      - description: Restore Issue Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.RestoreIssueRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.IssueDetail'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Issue or workspace not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "409":
+          description: Version conflict (OCC)
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "422":
+          description: Destination column WIP limit exceeded
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Restore an archived issue
+      tags:
+      - issues
+  /api/v1/workspaces/{slug}/labels:
+    get:
+      consumes:
+      - application/json
+      description: Returns all labels scoped to the active workspace.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/domain.Label'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Workspace not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: List workspace labels
+      tags:
+      - labels
+    post:
+      consumes:
+      - application/json
+      description: Creates a workspace-scoped label. Restricted to owner, admin, and
+        member roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Label Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.CreateLabelRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/domain.Label'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "409":
+          description: Label name already exists
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Create a workspace label
+      tags:
+      - labels
+  /api/v1/workspaces/{slug}/labels/{labelId}:
+    delete:
+      consumes:
+      - application/json
+      description: Deletes a workspace label and detaches it from issues. Restricted
+        to owner, admin, and member roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Label UUID
+        in: path
+        name: labelId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: Label deleted
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Label not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Delete a workspace label
+      tags:
+      - labels
+    patch:
+      consumes:
+      - application/json
+      description: Updates a workspace label's name or color_hex. Restricted to owner,
+        admin, and member roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Label UUID
+        in: path
+        name: labelId
+        required: true
+        type: string
+      - description: Update Label Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.UpdateLabelRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.Label'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Label not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "409":
+          description: Label name already exists
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Update a workspace label
+      tags:
+      - labels
   /api/v1/workspaces/{slug}/members:
     post:
       consumes:
@@ -2239,6 +3038,38 @@ paths:
       summary: Update a workspace member's role
       tags:
       - workspaces
+  /api/v1/workspaces/{slug}/members/me:
+    delete:
+      description: Removes the currently authenticated member from the workspace,
+        blocking sole remaining owners.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: Left workspace
+        "400":
+          description: Last owner required
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Member not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Leave workspace
+      tags:
+      - workspaces
   /api/v1/workspaces/{slug}/projects:
     get:
       consumes:
@@ -2335,6 +3166,85 @@ paths:
       summary: Create a new project in a workspace
       tags:
       - projects
+  /api/v1/workspaces/{slug}/projects/{projectId}:
+    delete:
+      description: Deletes a project along with all nested columns and issues. Restricted
+        to owner and admin roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Project UUID
+        in: path
+        name: projectId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: Project deleted
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Permanently delete a project
+      tags:
+      - projects
+    patch:
+      consumes:
+      - application/json
+      description: Updates a project's name or description. Restricted to owner and
+        admin roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Project UUID
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Update Project Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.UpdateProjectRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.Project'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Update project settings
+      tags:
+      - projects
   /api/v1/workspaces/{slug}/projects/{projectId}/board:
     get:
       consumes:
@@ -2380,13 +3290,58 @@ paths:
       summary: Get project board snapshot
       tags:
       - projects
-  /api/v1/workspaces/{slug}/projects/{projectId}/columns/{columnId}:
-    patch:
+  /api/v1/workspaces/{slug}/projects/{projectId}/columns:
+    post:
       consumes:
       - application/json
-      description: Updates the WIP limit (0 = unlimited) for a Kanban column scoped
-        to the workspace and project, records an activity log entry, and broadcasts
-        a COLUMN_UPDATED realtime event. Restricted strictly to workspace owner role.
+      description: Adds a new column to a project board and broadcasts COLUMN_UPDATED.
+        Restricted to owner and admin roles.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Project UUID
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Create Column Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.CreateColumnRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/domain.Column'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Create a board column
+      tags:
+      - projects
+  /api/v1/workspaces/{slug}/projects/{projectId}/columns/{columnId}:
+    delete:
+      description: Deletes a column from a project board (fails with 422 COLUMN_NOT_EMPTY
+        if any issue including archived belongs to it) and broadcasts COLUMN_DELETED.
+        Restricted to owner and admin roles.
       parameters:
       - description: Workspace Slug
         in: path
@@ -2403,46 +3358,78 @@ paths:
         name: columnId
         required: true
         type: string
-      - description: Optional client mutation UUID for WS echo suppression
-        in: header
-        name: client_mutation_id
-        type: string
-      - description: Column WIP Limit Payload
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/controllers.UpdateColumnWIPLimitRequest'
       produces:
       - application/json
       responses:
-        "200":
-          description: Updated column
-          schema:
-            $ref: '#/definitions/domain.Column'
-        "400":
-          description: Invalid input
-          schema:
-            $ref: '#/definitions/middleware.ErrorEnvelope'
-        "401":
-          description: Unauthorized
-          schema:
-            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "204":
+          description: Column deleted
         "403":
-          description: 'Forbidden: owner role required'
+          description: Forbidden
           schema:
             $ref: '#/definitions/middleware.ErrorEnvelope'
         "404":
-          description: Workspace, project, or column not found
+          description: Not Found
           schema:
             $ref: '#/definitions/middleware.ErrorEnvelope'
-        "500":
-          description: Internal server error
+        "422":
+          description: Unprocessable Entity
           schema:
             $ref: '#/definitions/middleware.ErrorEnvelope'
       security:
       - Bearer: []
-      summary: Update a column's WIP limit
+      summary: Delete an empty board column
+      tags:
+      - projects
+    patch:
+      consumes:
+      - application/json
+      description: Updates column name, category, position, or WIP limit. Owners and
+        admins may edit name/category/position; changing wip_limit requires owner
+        role.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Project UUID
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Column UUID
+        in: path
+        name: columnId
+        required: true
+        type: string
+      - description: Update Column Payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.UpdateColumnRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.Column'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: Update a board column
       tags:
       - projects
   /api/v1/workspaces/{slug}/projects/{projectId}/cycles:
@@ -2613,6 +3600,61 @@ paths:
       security:
       - Bearer: []
       summary: Create a new issue in a project
+      tags:
+      - issues
+  /api/v1/workspaces/{slug}/projects/{projectId}/issues/archived:
+    get:
+      consumes:
+      - application/json
+      description: Returns soft-archived issues in the specified project ordered by
+        archived_at descending.
+      parameters:
+      - description: Workspace Slug
+        in: path
+        name: slug
+        required: true
+        type: string
+      - description: Project UUID
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Search query matching title or key
+        in: query
+        name: q
+        type: string
+      - description: Max results (default 50)
+        in: query
+        name: limit
+        type: integer
+      - description: Pagination offset
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/domain.IssueDetail'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+        "404":
+          description: Project or workspace not found
+          schema:
+            $ref: '#/definitions/middleware.ErrorEnvelope'
+      security:
+      - Bearer: []
+      summary: List archived issues for a project
       tags:
       - issues
   /api/v1/workspaces/{slug}/projects/{projectId}/telemetry:

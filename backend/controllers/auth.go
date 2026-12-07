@@ -184,6 +184,64 @@ type DeleteAvatarResponse struct {
 	User    *domain.User `json:"user,omitempty"`
 }
 
+type UpdateProfileRequest struct {
+	FullName  *string `json:"full_name,omitempty"`
+	RoleTitle *string `json:"role_title,omitempty"`
+	Timezone  *string `json:"timezone,omitempty"`
+}
+
+func (r *UpdateProfileRequest) UnmarshalJSON(data []byte) error {
+	type Alias UpdateProfileRequest
+	aux := &struct {
+		FullNameCamel  *string `json:"fullName"`
+		RoleTitleCamel *string `json:"roleTitle"`
+		*Alias
+	}{Alias: (*Alias)(r)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if r.FullName == nil && aux.FullNameCamel != nil {
+		r.FullName = aux.FullNameCamel
+	}
+	if r.RoleTitle == nil && aux.RoleTitleCamel != nil {
+		r.RoleTitle = aux.RoleTitleCamel
+	}
+	return nil
+}
+
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password,omitempty"`
+	NewPassword     string `json:"new_password"`
+}
+
+func (r *ChangePasswordRequest) UnmarshalJSON(data []byte) error {
+	type Alias ChangePasswordRequest
+	aux := &struct {
+		CurrentPasswordCamel string `json:"currentPassword"`
+		NewPasswordCamel     string `json:"newPassword"`
+		*Alias
+	}{Alias: (*Alias)(r)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if r.CurrentPassword == "" && aux.CurrentPasswordCamel != "" {
+		r.CurrentPassword = aux.CurrentPasswordCamel
+	}
+	if r.NewPassword == "" && aux.NewPasswordCamel != "" {
+		r.NewPassword = aux.NewPasswordCamel
+	}
+	return nil
+}
+
+type SessionsListResponse struct {
+	Sessions []*domain.SessionSummary `json:"sessions"`
+}
+
+type DeleteAccountRequest struct {
+	Password     string `json:"password,omitempty"`
+	Confirmation string `json:"confirmation"`
+}
+
 // Register handles POST /api/v1/auth/register
 // @Summary Register a new user
 // @Description Creates a new tenant user account and issues JWT access and refresh tokens.
@@ -206,6 +264,8 @@ func (h *AuthController) Register(c echo.Context) error {
 		Password:   req.Password,
 		FullName:   req.FullName,
 		RememberMe: req.RememberMe,
+		UserAgent:  c.Request().UserAgent(),
+		IPAddress:  c.RealIP(),
 	})
 	if err != nil {
 		status, code, msg := middleware.MapDomainError(err)
@@ -242,6 +302,8 @@ func (h *AuthController) Login(c echo.Context) error {
 		Email:      req.Email,
 		Password:   req.Password,
 		RememberMe: req.RememberMe,
+		UserAgent:  c.Request().UserAgent(),
+		IPAddress:  c.RealIP(),
 	})
 	if err != nil {
 		status, code, msg := middleware.MapDomainError(err)
@@ -334,7 +396,11 @@ func (h *AuthController) RefreshToken(c echo.Context) error {
 		return middleware.ErrorResponse(c, http.StatusUnauthorized, "MISSING_REFRESH_TOKEN", "No refresh token provided", nil)
 	}
 
-	result, err := h.service.RefreshToken(c.Request().Context(), rawToken)
+	ctx := auth.WithSessionMeta(c.Request().Context(), auth.SessionMeta{
+		UserAgent: c.Request().UserAgent(),
+		IPAddress: c.RealIP(),
+	})
+	result, err := h.service.RefreshToken(ctx, rawToken)
 	if err != nil {
 		if errors.Is(err, domain.ErrInvalidToken) || errors.Is(err, domain.ErrTokenExpired) || errors.Is(err, domain.ErrTokenReuse) {
 			h.clearAuthCookies(c)
@@ -509,7 +575,11 @@ func (h *AuthController) OAuthCallback(c echo.Context) error {
 		return c.Redirect(http.StatusTemporaryRedirect, errRedirect)
 	}
 
-	result, err := h.service.HandleOAuthCallback(c.Request().Context(), provider, code)
+	ctx := auth.WithSessionMeta(c.Request().Context(), auth.SessionMeta{
+		UserAgent: c.Request().UserAgent(),
+		IPAddress: c.RealIP(),
+	})
+	result, err := h.service.HandleOAuthCallback(ctx, provider, code)
 	if err != nil {
 		_, _, msg := middleware.MapDomainError(err)
 		errRedirect := fmt.Sprintf("%s/auth?oauth_error=%s", h.frontendURL, url.QueryEscape(msg))
@@ -550,7 +620,11 @@ func (h *AuthController) OAuthLogin(c echo.Context) error {
 		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_INPUT", "Email is required for direct OAuth authentication", nil)
 	}
 
-	result, err := h.service.OAuthLogin(c.Request().Context(), provider, req.Email, req.FullName, req.AvatarURL)
+	ctx := auth.WithSessionMeta(c.Request().Context(), auth.SessionMeta{
+		UserAgent: c.Request().UserAgent(),
+		IPAddress: c.RealIP(),
+	})
+	result, err := h.service.OAuthLogin(ctx, provider, req.Email, req.FullName, req.AvatarURL)
 	if err != nil {
 		status, code, msg := middleware.MapDomainError(err)
 		return middleware.ErrorResponse(c, status, code, msg, nil)
@@ -740,5 +814,203 @@ func (h *AuthController) DeleteAvatar(c echo.Context) error {
 	return c.JSON(http.StatusOK, DeleteAvatarResponse{
 		Message: "Avatar removed successfully",
 		User:    user,
+	})
+}
+
+func (h *AuthController) getRefreshTokenCookie(c echo.Context) string {
+	if cookie, err := c.Cookie(RefreshTokenCookieName); err == nil && cookie.Value != "" {
+		return cookie.Value
+	}
+	return ""
+}
+
+// UpdateProfile handles PATCH /api/v1/auth/me
+// @Summary Update current user profile
+// @Description Updates full_name, role_title, and/or timezone for the authenticated user.
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param request body UpdateProfileRequest true "Profile update payload"
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {object} middleware.ErrorEnvelope
+// @Failure 401 {object} middleware.ErrorEnvelope
+// @Router /api/v1/auth/me [patch]
+func (h *AuthController) UpdateProfile(c echo.Context) error {
+	userID, ok := c.Get(middleware.ContextKeyUserID).(string)
+	if !ok || userID == "" {
+		return middleware.ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "User context not found", nil)
+	}
+
+	var req UpdateProfileRequest
+	if err := c.Bind(&req); err != nil {
+		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_BODY", "Invalid JSON request body", nil)
+	}
+
+	user, err := h.service.UpdateProfile(c.Request().Context(), userID, req.FullName, req.RoleTitle, req.Timezone)
+	if err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"user": user,
+	})
+}
+
+// ChangePassword handles POST /api/v1/auth/change-password
+// @Summary Change user password
+// @Description Verifies current password (when set), sets new Argon2id hash, and revokes all other active sessions.
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param request body ChangePasswordRequest true "Change password payload"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} middleware.ErrorEnvelope
+// @Failure 401 {object} middleware.ErrorEnvelope
+// @Router /api/v1/auth/change-password [post]
+func (h *AuthController) ChangePassword(c echo.Context) error {
+	userID, ok := c.Get(middleware.ContextKeyUserID).(string)
+	if !ok || userID == "" {
+		return middleware.ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "User context not found", nil)
+	}
+
+	var req ChangePasswordRequest
+	if err := c.Bind(&req); err != nil {
+		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_BODY", "Invalid JSON request body", nil)
+	}
+
+	err := h.service.ChangePassword(
+		c.Request().Context(),
+		userID,
+		req.CurrentPassword,
+		req.NewPassword,
+		h.getRefreshTokenCookie(c),
+	)
+	if err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+
+	return c.JSON(http.StatusOK, MessageResponse{
+		Message: "Password updated successfully.",
+	})
+}
+
+// ListSessions handles GET /api/v1/auth/sessions
+// @Summary List active sessions
+// @Description Lists all active non-revoked refresh token sessions for the authenticated user.
+// @Tags auth
+// @Produce json
+// @Security Bearer
+// @Success 200 {object} SessionsListResponse
+// @Failure 401 {object} middleware.ErrorEnvelope
+// @Router /api/v1/auth/sessions [get]
+func (h *AuthController) ListSessions(c echo.Context) error {
+	userID, ok := c.Get(middleware.ContextKeyUserID).(string)
+	if !ok || userID == "" {
+		return middleware.ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "User context not found", nil)
+	}
+
+	sessions, err := h.service.ListSessions(c.Request().Context(), userID, h.getRefreshTokenCookie(c))
+	if err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+	if sessions == nil {
+		sessions = []*domain.SessionSummary{}
+	}
+
+	return c.JSON(http.StatusOK, SessionsListResponse{
+		Sessions: sessions,
+	})
+}
+
+// RevokeSession handles DELETE /api/v1/auth/sessions/:sessionId
+// @Summary Revoke a specific session
+// @Description Revokes a single refresh token session family owned by the current user.
+// @Tags auth
+// @Produce json
+// @Security Bearer
+// @Param sessionId path string true "Session ID"
+// @Success 200 {object} MessageResponse
+// @Failure 401 {object} middleware.ErrorEnvelope
+// @Failure 404 {object} middleware.ErrorEnvelope
+// @Router /api/v1/auth/sessions/{sessionId} [delete]
+func (h *AuthController) RevokeSession(c echo.Context) error {
+	userID, ok := c.Get(middleware.ContextKeyUserID).(string)
+	if !ok || userID == "" {
+		return middleware.ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "User context not found", nil)
+	}
+
+	sessionID := c.Param("sessionId")
+	if err := h.service.RevokeSession(c.Request().Context(), userID, sessionID); err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+
+	return c.JSON(http.StatusOK, MessageResponse{
+		Message: "Session revoked successfully.",
+	})
+}
+
+// RevokeOtherSessions handles DELETE /api/v1/auth/sessions
+// @Summary Revoke all other sessions
+// @Description Revokes every active session except the caller's current refresh token family.
+// @Tags auth
+// @Produce json
+// @Security Bearer
+// @Success 200 {object} MessageResponse
+// @Failure 401 {object} middleware.ErrorEnvelope
+// @Router /api/v1/auth/sessions [delete]
+func (h *AuthController) RevokeOtherSessions(c echo.Context) error {
+	userID, ok := c.Get(middleware.ContextKeyUserID).(string)
+	if !ok || userID == "" {
+		return middleware.ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "User context not found", nil)
+	}
+
+	if err := h.service.RevokeOtherSessions(c.Request().Context(), userID, h.getRefreshTokenCookie(c)); err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+
+	return c.JSON(http.StatusOK, MessageResponse{
+		Message: "All other device sessions revoked successfully.",
+	})
+}
+
+// DeleteAccount handles DELETE /api/v1/auth/me
+// @Summary Permanently delete user account
+// @Description Permanently deletes the authenticated user account after password and confirmation checks, preventing orphaned single-owner workspaces.
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param request body DeleteAccountRequest true "Account deletion payload"
+// @Success 200 {object} MessageResponse
+// @Failure 400 {object} middleware.ErrorEnvelope
+// @Failure 401 {object} middleware.ErrorEnvelope
+// @Failure 409 {object} middleware.ErrorEnvelope
+// @Router /api/v1/auth/me [delete]
+func (h *AuthController) DeleteAccount(c echo.Context) error {
+	userID, ok := c.Get(middleware.ContextKeyUserID).(string)
+	if !ok || userID == "" {
+		return middleware.ErrorResponse(c, http.StatusUnauthorized, "UNAUTHORIZED", "User context not found", nil)
+	}
+
+	var req DeleteAccountRequest
+	if err := c.Bind(&req); err != nil {
+		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_BODY", "Invalid JSON request body", nil)
+	}
+
+	if err := h.service.DeleteAccount(c.Request().Context(), userID, req.Password, req.Confirmation); err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+
+	h.clearAuthCookies(c)
+	return c.JSON(http.StatusOK, MessageResponse{
+		Message: "Account permanently deleted.",
 	})
 }

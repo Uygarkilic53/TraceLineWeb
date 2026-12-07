@@ -62,8 +62,20 @@ type Issue struct {
 	Version        int        `json:"version"`
 	DueDate        *time.Time `json:"due_date"`
 	EstimatePoints *int       `json:"estimate_points"`
+	ArchivedAt     *time.Time `json:"archived_at"`
+	LabelIDs       []string   `json:"-"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+// DeletedIssueInfo identifies a permanently deleted issue for event broadcasting and API responses.
+type DeletedIssueInfo struct {
+	IssueID     string `json:"issue_id"`
+	WorkspaceID string `json:"workspace_id"`
+	ProjectID   string `json:"project_id"`
+	ColumnID    string `json:"column_id"`
+	Key         string `json:"key"`
+	Title       string `json:"title"`
 }
 
 // IssueDetail is the rich payload returned on create/fetch and board views.
@@ -84,6 +96,7 @@ type IssueDetail struct {
 	Version        int             `json:"version"`
 	DueDate        *time.Time      `json:"due_date"`
 	EstimatePoints *int            `json:"estimate_points"`
+	ArchivedAt     *time.Time      `json:"archived_at"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
 	Assignee       *UserSummary    `json:"assignee,omitempty"`
@@ -99,6 +112,16 @@ func (i IssueDetail) MarshalJSON() ([]byte, error) {
 	if labels == nil {
 		labels = []*LabelSummary{}
 	}
+	var dueDateCamel *string
+	if i.DueDate != nil {
+		s := i.DueDate.UTC().Format(time.RFC3339)
+		dueDateCamel = &s
+	}
+	var archivedAtCamel *string
+	if i.ArchivedAt != nil {
+		s := i.ArchivedAt.UTC().Format(time.RFC3339)
+		archivedAtCamel = &s
+	}
 	return json.Marshal(&struct {
 		WorkspaceIDCamel    string          `json:"workspaceId,omitempty"`
 		ProjectIDCamel      string          `json:"projectId,omitempty"`
@@ -106,7 +129,9 @@ func (i IssueDetail) MarshalJSON() ([]byte, error) {
 		CycleIDCamel        *string         `json:"cycleId,omitempty"`
 		AssigneeIDCamel     *string         `json:"assigneeId,omitempty"`
 		ReporterIDCamel     string          `json:"reporterId,omitempty"`
+		DueDateCamel        *string         `json:"dueDate,omitempty"`
 		EstimatePointsCamel *int            `json:"estimatePoints,omitempty"`
+		ArchivedAtCamel     *string         `json:"archivedAt,omitempty"`
 		ColumnNameCamel     string          `json:"columnName,omitempty"`
 		ColumnCategoryCamel string          `json:"columnCategory,omitempty"`
 		CreatedAtCamel      string          `json:"createdAt,omitempty"`
@@ -120,7 +145,9 @@ func (i IssueDetail) MarshalJSON() ([]byte, error) {
 		CycleIDCamel:        i.CycleID,
 		AssigneeIDCamel:     i.AssigneeID,
 		ReporterIDCamel:     i.ReporterID,
+		DueDateCamel:        dueDateCamel,
 		EstimatePointsCamel: i.EstimatePoints,
+		ArchivedAtCamel:     archivedAtCamel,
 		ColumnNameCamel:     i.ColumnName,
 		ColumnCategoryCamel: i.ColumnCategory,
 		CreatedAtCamel:      i.CreatedAt.Format(time.RFC3339),

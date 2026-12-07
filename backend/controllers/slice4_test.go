@@ -38,7 +38,7 @@ func (u *UnifiedMemoryRepository) CheckProjectExists(ctx context.Context, worksp
 func (u *UnifiedMemoryRepository) computeCycleStatsLocked(workspaceID, cycleID string) domain.CycleStats {
 	var stats domain.CycleStats
 	for _, iss := range u.issues {
-		if iss.WorkspaceID != workspaceID || iss.CycleID == nil || *iss.CycleID != cycleID {
+		if iss.WorkspaceID != workspaceID || iss.CycleID == nil || *iss.CycleID != cycleID || iss.ArchivedAt != nil {
 			continue
 		}
 		stats.TotalIssues++
@@ -120,7 +120,7 @@ func (u *UnifiedMemoryRepository) GetCycleWithIssues(ctx context.Context, worksp
 	}
 	issues := make([]*domain.IssueDetail, 0)
 	for _, iss := range u.issues {
-		if iss.WorkspaceID == workspaceID && iss.CycleID != nil && *iss.CycleID == cycleID {
+		if iss.WorkspaceID == workspaceID && iss.CycleID != nil && *iss.CycleID == cycleID && iss.ArchivedAt == nil {
 			issues = append(issues, copyUnifiedIssueDetail(iss))
 		}
 	}
@@ -433,7 +433,7 @@ func (u *UnifiedMemoryRepository) GetProjectTelemetry(ctx context.Context, works
 	totalIssues := 0
 	totalPoints := 0
 	for _, iss := range u.issues {
-		if iss.WorkspaceID != workspaceID || iss.ProjectID != projectID {
+		if iss.WorkspaceID != workspaceID || iss.ProjectID != projectID || iss.ArchivedAt != nil {
 			continue
 		}
 		totalIssues++

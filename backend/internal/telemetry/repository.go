@@ -185,7 +185,7 @@ func (m *MemoryRepository) GetProjectTelemetry(ctx context.Context, workspaceID,
 	totalIssues := 0
 	totalPoints := 0
 	for _, iss := range m.issues {
-		if iss.WorkspaceID != workspaceID || iss.ProjectID != projectID {
+		if iss.WorkspaceID != workspaceID || iss.ProjectID != projectID || iss.ArchivedAt != nil {
 			continue
 		}
 		totalIssues++
@@ -248,7 +248,7 @@ func (m *MemoryRepository) GetProjectTelemetry(ctx context.Context, workspaceID,
 		}
 		var stats domain.CycleStats
 		for _, iss := range m.issues {
-			if iss.WorkspaceID != workspaceID || iss.CycleID == nil || *iss.CycleID != cyc.ID {
+			if iss.WorkspaceID != workspaceID || iss.CycleID == nil || *iss.CycleID != cyc.ID || iss.ArchivedAt != nil {
 				continue
 			}
 			stats.TotalIssues++
@@ -446,7 +446,7 @@ func (r *PostgresRepository) GetProjectTelemetry(ctx context.Context, workspaceI
 		       COUNT(i.id)::int AS count,
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)), 0)::int AS points
 		FROM columns col
-		LEFT JOIN issues i ON i.column_id = col.id AND i.workspace_id = col.workspace_id
+		LEFT JOIN issues i ON i.column_id = col.id AND i.workspace_id = col.workspace_id AND i.archived_at IS NULL
 		WHERE col.workspace_id = $1 AND col.project_id = $2
 		GROUP BY col.category
 		ORDER BY col.category ASC
@@ -477,7 +477,7 @@ func (r *PostgresRepository) GetProjectTelemetry(ctx context.Context, workspaceI
 	prioQuery := `
 		SELECT priority, COUNT(*)::int AS count
 		FROM issues
-		WHERE workspace_id = $1 AND project_id = $2
+		WHERE workspace_id = $1 AND project_id = $2 AND archived_at IS NULL
 		GROUP BY priority
 		ORDER BY priority ASC
 	`
@@ -503,7 +503,7 @@ func (r *PostgresRepository) GetProjectTelemetry(ctx context.Context, workspaceI
 	wipQuery := `
 		SELECT col.id, col.name, col.category, COUNT(i.id)::int AS issue_count, col.wip_limit
 		FROM columns col
-		LEFT JOIN issues i ON i.column_id = col.id AND i.workspace_id = col.workspace_id
+		LEFT JOIN issues i ON i.column_id = col.id AND i.workspace_id = col.workspace_id AND i.archived_at IS NULL
 		WHERE col.workspace_id = $1 AND col.project_id = $2
 		GROUP BY col.id
 		ORDER BY col.position ASC
@@ -541,7 +541,7 @@ func (r *PostgresRepository) GetProjectTelemetry(ctx context.Context, workspaceI
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)), 0)::int AS total_points,
 		       COALESCE(SUM(COALESCE(i.estimate_points, 0)) FILTER (WHERE col.category = 'completed'), 0)::int AS completed_points
 		FROM cycles c
-		LEFT JOIN issues i ON i.cycle_id = c.id AND i.workspace_id = c.workspace_id
+		LEFT JOIN issues i ON i.cycle_id = c.id AND i.workspace_id = c.workspace_id AND i.archived_at IS NULL
 		LEFT JOIN columns col ON i.column_id = col.id AND i.workspace_id = col.workspace_id
 		WHERE c.workspace_id = $1 AND c.project_id = $2
 		GROUP BY c.id

@@ -8,8 +8,12 @@
 import { ref, computed, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/authStore';
+import { useBoardStore } from '@/stores/boardStore';
 import { useCookieConsentStore } from '@/stores/cookieConsentStore';
+import { useContactWidgetStore } from '@/stores/contactWidgetStore';
+import { TERMS_OF_SERVICE, PRIVACY_POLICY, type LegalDocument } from '@/terms/legalContent';
 import TracelineIcon from '@/components/TracelineIcon.vue';
+import LegalDocumentModal from '@/components/LegalDocumentModal.vue';
 import {
   Zap,
   Terminal,
@@ -24,11 +28,16 @@ import {
   Plus,
   Menu,
   X,
+  Sun,
+  Moon,
 } from 'lucide-vue-next';
 
 const router = useRouter();
 const authStore = useAuthStore();
+const boardStore = useBoardStore();
 const cookieConsentStore = useCookieConsentStore();
+const contactWidgetStore = useContactWidgetStore();
+const activeLegalDoc = ref<LegalDocument | null>(null);
 
 const isSignedIn = computed(() => authStore.isAuthenticated && authStore.isSessionVerified);
 
@@ -204,6 +213,17 @@ function navigateToLogin(): void {
 
         <!-- Right Action Navlinks -->
         <div class="hidden sm:flex items-center gap-3">
+          <button
+            type="button"
+            data-testid="landing-theme-toggle"
+            @click="boardStore.toggleTheme()"
+            :title="boardStore.currentTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            :aria-label="boardStore.currentTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            class="p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-all cursor-pointer"
+          >
+            <Sun v-if="boardStore.currentTheme === 'dark'" class="w-4 h-4 shrink-0" />
+            <Moon v-else class="w-4 h-4 shrink-0" />
+          </button>
           <button
             @click="navigateToLogin"
             class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-all cursor-pointer"
@@ -779,11 +799,14 @@ function navigateToLogin(): void {
           <span class="text-outline font-mono">· Fast, modern issue tracking</span>
         </div>
 
-        <div class="flex items-center gap-6">
+        <div class="flex flex-wrap items-center justify-center gap-5">
           <a href="#features" class="hover:text-on-surface transition-colors">Features</a>
           <a href="#interactive-demo" class="hover:text-on-surface transition-colors">Demo</a>
           <a href="#comparison" class="hover:text-on-surface transition-colors">Why Traceline</a>
           <a href="#security" class="hover:text-on-surface transition-colors">Security</a>
+          <button type="button" @click="activeLegalDoc = TERMS_OF_SERVICE" class="hover:text-on-surface transition-colors cursor-pointer">Terms of Service</button>
+          <button type="button" @click="activeLegalDoc = PRIVACY_POLICY" class="hover:text-on-surface transition-colors cursor-pointer">Privacy Policy</button>
+          <button type="button" @click="contactWidgetStore.open()" class="hover:text-on-surface transition-colors cursor-pointer">Contact Support</button>
           <button type="button" @click="cookieConsentStore.openPreferencesModal()" class="hover:text-on-surface transition-colors cursor-pointer">Cookie Preferences</button>
           <button @click="navigateToLogin" class="hover:text-on-surface transition-colors cursor-pointer">Sign In</button>
           <button @click="navigateToRegister" class="text-primary hover:underline font-semibold cursor-pointer">Sign Up</button>
@@ -794,5 +817,12 @@ function navigateToLogin(): void {
         </div>
       </div>
     </footer>
+
+    <LegalDocumentModal
+      v-if="activeLegalDoc"
+      :is-open="Boolean(activeLegalDoc)"
+      :document="activeLegalDoc"
+      @close="activeLegalDoc = null"
+    />
   </div>
 </template>

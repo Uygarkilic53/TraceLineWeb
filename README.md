@@ -6,6 +6,22 @@ Traceline is engineered around real-world distributed state challenges: **Optimi
 
 ---
 
+## Versions & Changelog
+
+| Branch | Version | Summary |
+| :--- | :--- | :--- |
+| **`main`** *(current)* | **v2** | Full workspace/project/column/label lifecycle, issue archiving & deletion, user profile & active session management, contact support widget, and 404/legal UX polish. |
+| **`v1`** | **v1** | Initial release snapshot: multi-tenant Kanban board, fractional drag-and-drop, OCC, WIP limits, cycles, telemetry, Redis Pub/Sub WebSockets, Argon2id + OAuth auth, and command palette. |
+
+### What's New in `main` (Since `v1`)
+- **User Profile, Account & Active Session Management (Migration `000009`):** Edit profile details (`full_name`, `role_title`, `timezone`), change passwords (`POST /api/v1/auth/change-password`), list and revoke individual or all other device sessions (`GET/DELETE /api/v1/auth/sessions`, tracking `user_agent` and `ip_address`), and delete accounts cleanly (`DELETE /api/v1/auth/me` with `issues.reporter_id` `ON DELETE SET NULL`).
+- **Workspace, Project & Custom Column Lifecycle:** Rename or delete workspaces (`PATCH`/`DELETE /api/v1/workspaces/:slug`), leave workspaces (`DELETE /members/me`), manage project metadata & deletion via `ProjectSettingsModal`, and create, update, or delete custom Kanban columns (`POST`/`PATCH`/`DELETE /projects/:projectId/columns`) with real-time `COLUMN_DELETED` sync.
+- **Workspace Labels, Rich Issue Metadata & Issue Archiving (Migration `000008`):** Full workspace label CRUD (`/labels`) with issue tagging, `due_date` and `estimate_points` support in issue creation and `IssueDetailDrawer`, plus issue archiving (`POST /issues/:issueId/archive`), restoring (`POST /issues/:issueId/restore`), archived listing (`GET /projects/:projectId/issues/archived`), and permanent owner/admin deletion (`DELETE /issues/:issueId`) with real-time `ISSUE_ARCHIVED`, `ISSUE_RESTORED`, and `ISSUE_DELETED` events.
+- **Contact Support Widget & Public Support Endpoint:** Floating `ContactWidget` connected to `POST /api/v1/contact` with reason validation, honeypot spam protection, rate limiting (`5` requests / `15m`), optional JWT context enrichment, and SMTP delivery via `CONTACT_ADMIN_EMAIL`.
+- **Routing, Legal & Test Polish:** Dedicated 404 `NotFoundPage`, `LegalDocumentModal` for Terms & Privacy documents, dev-only `/test/spinner` route, regenerated Swagger/OpenAPI specs, and expanded backend & frontend test suites (`18` Vitest files / `135` tests).
+
+---
+
 ## Demo Showcase
 
 ### Real-Time Multi-Tab Sync, WIP Limits & Live Collaboration
@@ -75,7 +91,7 @@ flowchart LR
    - `boardStore` normalizes `columnsById` and `issuesById` rather than nesting issues inside columns, enabling `O(1)` WebSocket merges, computed filtered views, and snapshot rollback when an optimistic move fails.
 
 7. **Strict WIP Limits & Single Active Cycle Enforcement**
-   - Columns support configurable `wip_limit` (`0` = unlimited, configurable by workspace owners); cross-column moves into columns at capacity fail with `422 WIP_LIMIT_EXCEEDED`.
+   - Columns support configurable `wip_limit` (`0` = unlimited, configurable by workspace owners and admins); cross-column moves into columns at capacity fail with `422 WIP_LIMIT_EXCEEDED`.
    - PostgreSQL partial unique index `uq_cycles_one_active_per_project` enforces at most one `active` cycle per project.
 
 ---
@@ -98,7 +114,7 @@ JWT_SECRET=your-random-32-byte-hex-secret
 
 Optional settings supported by both `docker-compose.yml` and [`backend/.env.example`](backend/.env.example):
 - `SEED_DEMO_PASSWORD` (overrides the default demo password for `traceline-seed`)
-- `MAILDOG_HOST`, `MAILDOG_PORT`, `MAILDOG_USERNAME`, `MAILDOG_PASSWORD`, `MAILDOG_FROM` (password reset emails)
+- `MAILDOG_HOST`, `MAILDOG_PORT`, `MAILDOG_USERNAME`, `MAILDOG_PASSWORD`, `MAILDOG_FROM`, `CONTACT_ADMIN_EMAIL` (password reset & contact support emails)
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `OAUTH_REDIRECT_BASE_URL` (OAuth 2.0 SSO)
 - `CLOUDINARY_URL` or `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` (avatar uploads)
 
@@ -108,7 +124,7 @@ Optional settings supported by both `docker-compose.yml` and [`backend/.env.exam
 docker compose up --build -d
 ```
 
-This starts four containers (`postgres:16-alpine`, `redis:7-alpine`, Go `backend`, and Nginx `frontend`). On boot, the backend automatically runs all SQL migrations (`000001`–`000007`) via `AutoMigrate` (failing fast if any migration fails).
+This starts four containers (`postgres:16-alpine`, `redis:7-alpine`, Go `backend`, and Nginx `frontend`). On boot, the backend automatically runs all SQL migrations (`000001`–`000009`) via `AutoMigrate` (failing fast if any migration fails).
 
 ### 3. Seed Demo Data (Idempotent)
 
@@ -151,11 +167,12 @@ All API endpoints are versioned under `/api/v1` (except system probes and Swagge
 | Group | Endpoints |
 | :--- | :--- |
 | **System & Docs** | `GET /health`, `GET /healthz`, `GET /readyz`, `GET /docs/*` |
-| **Auth** (`/api/v1/auth`) | `POST /register`, `POST /login`, `POST /forgot-password`, `POST /reset-password`, `POST /refresh`, `POST /logout`, `GET /providers`, `POST /oauth/:provider`, `GET /oauth/:provider`, `GET /oauth/:provider/callback`, `GET /me`, `POST /avatar`, `DELETE /avatar` |
+| **Auth & Sessions** (`/api/v1/auth`) | `POST /register`, `POST /login`, `POST /forgot-password`, `POST /reset-password`, `POST /refresh`, `POST /logout`, `GET /providers`, `POST /oauth/:provider`, `GET /oauth/:provider`, `GET /oauth/:provider/callback`, `GET /me`, `PATCH /me`, `DELETE /me`, `POST /change-password`, `GET /sessions`, `DELETE /sessions`, `DELETE /sessions/:sessionId`, `POST /avatar`, `DELETE /avatar` |
+| **Contact Support** (`/api/v1`) | `POST /contact` |
 | **Workspaces & Notifications** (`/api/v1`) | `POST /workspaces`, `GET /workspaces`, `GET /notifications`, `POST /notifications/invitations/:invitationId/accept`, `POST /notifications/invitations/:invitationId/decline` |
-| **Tenant Members & Invitations** (`/api/v1/workspaces/:slug`) | `GET ""`, `POST /members`, `PATCH /members/:userId`, `DELETE /members/:userId`, `POST /invitations`, `GET /invitations`, `DELETE /invitations/:invitationId` |
-| **Projects & Board** (`/api/v1/workspaces/:slug`) | `POST /projects`, `GET /projects`, `GET /projects/:projectId/board`, `PATCH /projects/:projectId/columns/:columnId` |
-| **Issues & Comments** (`/api/v1/workspaces/:slug`) | `POST /projects/:projectId/issues`, `GET /issues/:issueId`, `PATCH /issues/:issueId`, `PATCH /issues/:issueId/move`, `POST /issues/:issueId/comments`, `PATCH /issues/:issueId/comments/:commentId`, `DELETE /issues/:issueId/comments/:commentId` |
+| **Tenant Workspace, Members & Invitations** (`/api/v1/workspaces/:slug`) | `GET ""`, `PATCH ""`, `DELETE ""`, `DELETE /members/me`, `POST /members`, `PATCH /members/:userId`, `DELETE /members/:userId`, `POST /invitations`, `GET /invitations`, `DELETE /invitations/:invitationId` |
+| **Projects, Columns & Labels** (`/api/v1/workspaces/:slug`) | `POST /projects`, `GET /projects`, `PATCH /projects/:projectId`, `DELETE /projects/:projectId`, `GET /projects/:projectId/board`, `POST /projects/:projectId/columns`, `PATCH /projects/:projectId/columns/:columnId`, `DELETE /projects/:projectId/columns/:columnId`, `GET /labels`, `POST /labels`, `PATCH /labels/:labelId`, `DELETE /labels/:labelId` |
+| **Issues & Comments** (`/api/v1/workspaces/:slug`) | `POST /projects/:projectId/issues`, `GET /projects/:projectId/issues/archived`, `GET /issues/:issueId`, `PATCH /issues/:issueId`, `PATCH /issues/:issueId/move`, `POST /issues/:issueId/archive`, `POST /issues/:issueId/restore`, `DELETE /issues/:issueId`, `POST /issues/:issueId/comments`, `PATCH /issues/:issueId/comments/:commentId`, `DELETE /issues/:issueId/comments/:commentId` |
 | **Cycles** (`/api/v1/workspaces/:slug`) | `GET /projects/:projectId/cycles`, `POST /projects/:projectId/cycles`, `GET /cycles/:cycleId`, `PATCH /cycles/:cycleId`, `DELETE /cycles/:cycleId` |
 | **Telemetry & Audit** (`/api/v1/workspaces/:slug`) | `GET /activity`, `GET /projects/:projectId/telemetry` |
 | **Real-Time WebSocket** | `POST /api/v1/workspaces/:slug/projects/:projectId/ws-ticket`, `GET /api/v1/ws?ticket=<token>` |
@@ -220,11 +237,11 @@ npm --workspace=frontend run build
 │   ├── controllers/              # HTTP & WebSocket handlers + health probes
 │   ├── docs/                     # Generated Swagger/OpenAPI artifacts
 │   ├── internal/                 # Domain, services, repositories, auth, realtime, config, middleware
-│   ├── migrations/               # Versioned PostgreSQL SQL migrations (000001–000007)
+│   ├── migrations/               # Versioned PostgreSQL SQL migrations (000001–000009)
 │   └── routes/                   # Echo route wiring
 ├── frontend/
 │   ├── nginx.conf                # SPA fallback + /api/ and /api/v1/ws reverse proxy
-│   └── src/                      # Vue 3 SPA (api, components, composables, layouts, pages, router, stores, terms, types)
-├── migrations/                   # Canonical SQL migrations (000001–000007)
+│   └── src/                      # Vue 3 SPA (api, components, composables, layouts, pages, router, stores, terms, types, utils)
+├── migrations/                   # Canonical SQL migrations (000001–000009)
 └── gitimages/                    # Product demo GIFs embedded in README showcase
 ```

@@ -490,3 +490,134 @@ func (s *Service) DeclineInvitation(ctx context.Context, userID, invitationID st
 	}
 	return s.repo.DeclineInvitation(ctx, userID, invitationID)
 }
+
+// UpdateWorkspace updates workspace name and/or logo_url.
+func (s *Service) UpdateWorkspace(ctx context.Context, workspaceID, actorUserID string, name *string, logoURL *string, clearLogo bool) (*domain.Workspace, error) {
+	if name == nil && logoURL == nil && !clearLogo {
+		return nil, fmt.Errorf("%w: at least one workspace field is required", domain.ErrInvalidInput)
+	}
+
+	trimmedName := ""
+	if name != nil {
+		trimmedName = strings.TrimSpace(*name)
+		if len(trimmedName) < 2 || len(trimmedName) > 100 {
+			return nil, fmt.Errorf("%w: workspace name must be between 2 and 100 characters", domain.ErrInvalidInput)
+		}
+	}
+
+	var sanitizedLogo *string
+	if clearLogo {
+		sanitizedLogo = nil
+	} else if logoURL != nil {
+		trimmedLogo := strings.TrimSpace(*logoURL)
+		if trimmedLogo == "" {
+			clearLogo = true
+		} else {
+			if len(trimmedLogo) > 500 || (!strings.HasPrefix(trimmedLogo, "https://") && !strings.HasPrefix(trimmedLogo, "http://")) {
+				return nil, fmt.Errorf("%w: logo_url must be a valid http(s) URL up to 500 characters", domain.ErrInvalidInput)
+			}
+			sanitizedLogo = &trimmedLogo
+		}
+	}
+
+	wsID := workspaceID
+	body := "Updated workspace settings"
+	now := time.Now().UTC()
+	activity := &domain.ActivityLog{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		IssueID:     nil,
+		EntityType:  "workspace",
+		EntityID:    &wsID,
+		ActorID:     &actorUserID,
+		ActionType:  "WORKSPACE_UPDATED",
+		Body:        &body,
+		Metadata: map[string]interface{}{
+			"name":       trimmedName,
+			"clear_logo": clearLogo,
+		},
+		CreatedAt: now,
+	}
+
+	return s.repo.UpdateWorkspace(ctx, workspaceID, trimmedName, sanitizedLogo, clearLogo, activity)
+}
+
+// LeaveWorkspace removes the calling user from the workspace, blocking sole remaining owners.
+func (s *Service) LeaveWorkspace(ctx context.Context, workspaceID, userID string) error {
+	target, err := s.repo.GetWorkspaceMemberDetail(ctx, workspaceID, userID)
+	if err != nil {
+		return err
+	}
+
+	if target.Role == domain.RoleOwner {
+		ownerCount, err := s.repo.CountWorkspaceOwners(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		if ownerCount <= 1 {
+			return domain.ErrLastOwnerRequired
+		}
+	}
+
+	targetID := userID
+	now := time.Now().UTC()
+	body := fmt.Sprintf("%s left workspace", target.Email)
+	activity := &domain.ActivityLog{
+		ID:          uuid.New().String(),
+		WorkspaceID: workspaceID,
+		IssueID:     nil,
+		EntityType:  "member",
+		EntityID:    &targetID,
+		ActorID:     &targetID,
+		ActionType:  "MEMBER_LEFT",
+		Body:        &body,
+		Metadata: map[string]interface{}{
+			"user_id":   targetID,
+			"email":     target.Email,
+			"full_name": target.FullName,
+			"role":      target.Role,
+		},
+		CreatedAt: now,
+	}
+
+	if err := s.repo.RemoveMember(ctx, workspaceID, userID, activity); err != nil {
+		return err
+	}
+
+	if s.roleCache != nil {
+		if cacheErr := s.roleCache.DeleteMemberRole(ctx, workspaceID, userID); cacheErr != nil {
+			slog.Warn("failed to invalidate tenant member role cache after member leave",
+				"workspace_id", workspaceID,
+				"user_id", userID,
+				"error", cacheErr,
+			)
+		}
+	}
+	return nil
+}
+
+// DeleteWorkspace permanently deletes a workspace after verifying confirmSlug matches its slug.
+func (s *Service) DeleteWorkspace(ctx context.Context, workspaceID, actorUserID, confirmSlug string) error {
+	ws, err := s.repo.GetWorkspaceByID(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(confirmSlug), ws.Slug) {
+		return fmt.Errorf("%w: confirmation slug does not match workspace slug", domain.ErrInvalidInput)
+	}
+	members, _ := s.repo.GetWorkspaceMembers(ctx, workspaceID)
+	if err := s.repo.DeleteWorkspace(ctx, workspaceID); err != nil {
+		return err
+	}
+	if s.roleCache != nil {
+		for _, m := range members {
+			_ = s.roleCache.DeleteMemberRole(ctx, workspaceID, m.ID)
+		}
+	}
+	return nil
+}
+
+// CheckAndTransferOwnershipOnUserDelete delegates sole-owner checking/transfer to workspace repository.
+func (s *Service) CheckAndTransferOwnershipOnUserDelete(ctx context.Context, userID string) error {
+	return s.repo.CheckAndTransferOwnershipOnUserDelete(ctx, userID)
+}

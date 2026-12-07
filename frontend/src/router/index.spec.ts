@@ -37,6 +37,9 @@ vi.mock('@/api/workspace', () => ({
   addWorkspaceMember: vi.fn(),
   updateWorkspaceMemberRole: vi.fn(),
   removeWorkspaceMember: vi.fn(),
+  updateWorkspace: vi.fn(),
+  leaveWorkspace: vi.fn(),
+  deleteWorkspace: vi.fn(),
 }));
 
 const mockUser: User = {
@@ -117,11 +120,16 @@ describe('Router Authentication & Redirect Guards', () => {
       '/profile',
       '/onboarding',
       '/test/spinner',
-      '/some-unknown-route',
     ])('redirects unauthorized user from %s to /auth', async (targetPath) => {
       await router.push(targetPath);
       expect(router.currentRoute.value.path).toBe('/auth');
       expect(router.currentRoute.value.name).toBe('Auth');
+    });
+
+    it('renders NotFound page for unknown routes without redirecting unauthorized users', async () => {
+      await router.push('/some-unknown-route');
+      expect(router.currentRoute.value.path).toBe('/some-unknown-route');
+      expect(router.currentRoute.value.name).toBe('NotFound');
     });
 
     it('rejects forged or expired localStorage access tokens and redirects to /auth', async () => {
@@ -184,7 +192,7 @@ describe('Router Authentication & Redirect Guards', () => {
       expect(router.currentRoute.value.path).toBe('/board');
     });
 
-    it('redirects signed-in user visiting /auth, /login, /register, or unknown route to /board', async () => {
+    it('redirects signed-in user visiting /auth, /login, or /register to /board and renders NotFound on unknown routes', async () => {
       const authStore = useAuthStore();
       authStore.setSession('valid-jwt', mockUser);
 
@@ -201,10 +209,11 @@ describe('Router Authentication & Redirect Guards', () => {
       expect(router.currentRoute.value.path).toBe('/board');
 
       await router.push('/non-existent-path');
-      expect(router.currentRoute.value.path).toBe('/board');
+      expect(router.currentRoute.value.path).toBe('/non-existent-path');
+      expect(router.currentRoute.value.name).toBe('NotFound');
     });
 
-    it('allows signed-in user to access /board and other authenticated routes, and /modules falls through to /board', async () => {
+    it('allows signed-in user to access /board and other authenticated routes, and renders NotFound for removed /modules routes', async () => {
       const authStore = useAuthStore();
       authStore.setSession('valid-jwt', mockUser);
 
@@ -224,10 +233,10 @@ describe('Router Authentication & Redirect Guards', () => {
       expect(router.currentRoute.value.path).toBe('/profile');
 
       await router.push('/modules');
-      expect(router.currentRoute.value.path).toBe('/board');
+      expect(router.currentRoute.value.name).toBe('NotFound');
 
       await router.push('/workspaces/acme/modules');
-      expect(router.currentRoute.value.path).toBe('/board');
+      expect(router.currentRoute.value.name).toBe('NotFound');
     });
 
     it('redirects signed-in user with 0 workspaces from / through /board to /onboarding', async () => {

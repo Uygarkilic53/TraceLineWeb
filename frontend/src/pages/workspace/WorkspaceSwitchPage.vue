@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useToast } from '@/composables/useToast';
@@ -25,7 +25,29 @@ const filterQuery = ref('');
 const showNewWorkspaceModal = ref(false);
 const newWorkspaceName = ref('');
 const newWorkspaceSlug = ref('');
+const isSlugManuallyEdited = ref(false);
+const createFormError = ref<string | null>(null);
+const selectedTemplate = ref<'engineering' | 'devops' | 'incident'>('engineering');
 const isCreating = ref(false);
+
+function slugifyWorkspaceName(val: string): string {
+  return val
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 50);
+}
+
+watch(newWorkspaceName, (val) => {
+  if (!isSlugManuallyEdited.value) {
+    newWorkspaceSlug.value = slugifyWorkspaceName(val);
+  }
+});
+
+function handleSlugInput(): void {
+  isSlugManuallyEdited.value = newWorkspaceSlug.value.trim().length > 0;
+}
 
 const filteredWorkspaces = computed(() => {
   const q = filterQuery.value.toLowerCase().trim();
@@ -55,10 +77,15 @@ function handleModalCreated(newSlug: string): void {
 }
 
 async function handleCreateWorkspace(): Promise<void> {
+  createFormError.value = null;
   const name = newWorkspaceName.value.trim();
   const slug = newWorkspaceSlug.value.trim().toLowerCase();
-  if (!name || !slug) {
-    toast.error('Please provide both workspace name and identifier slug.');
+  if (!name || name.length < 2) {
+    createFormError.value = 'Workspace name must be at least 2 characters.';
+    return;
+  }
+  if (!slug || !/^[a-z0-9-]+$/.test(slug)) {
+    createFormError.value = 'Identifier slug may only contain lowercase letters, numbers, and hyphens.';
     return;
   }
 
@@ -68,9 +95,10 @@ async function handleCreateWorkspace(): Promise<void> {
     toast.success(`Workspace "${created.name}" provisioned successfully!`);
     newWorkspaceName.value = '';
     newWorkspaceSlug.value = '';
+    isSlugManuallyEdited.value = false;
     router.push(`/w/${created.slug}`);
   } catch (err: unknown) {
-    toast.error(err instanceof Error ? err.message : 'Failed to create workspace');
+    createFormError.value = err instanceof Error ? err.message : 'Failed to create workspace';
   } finally {
     isCreating.value = false;
   }
@@ -231,29 +259,44 @@ async function handleCreateWorkspace(): Promise<void> {
 
             <!-- Workflow Highlights -->
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div class="p-4 rounded-xl bg-surface-container-low border border-primary/30 flex flex-col gap-2">
+              <button
+                type="button"
+                @click="selectedTemplate = 'engineering'"
+                :class="selectedTemplate === 'engineering' ? 'border-primary ring-1 ring-primary/30' : 'border-outline-variant/20 hover:border-outline-variant/40'"
+                class="p-4 rounded-xl bg-surface-container-low border flex flex-col gap-2 text-left transition-colors cursor-pointer"
+              >
                 <Kanban class="w-5 h-5 text-primary shrink-0" />
                 <span class="text-xs font-semibold text-on-surface">Software Engineering</span>
                 <p class="text-[11px] text-on-surface-variant leading-snug">
                   Backlog, Todo, In Progress, Done with OCC protection and cycles.
                 </p>
-              </div>
+              </button>
 
-              <div class="p-4 rounded-xl bg-surface-container-low border border-outline-variant/20 flex flex-col gap-2">
+              <button
+                type="button"
+                @click="selectedTemplate = 'devops'"
+                :class="selectedTemplate === 'devops' ? 'border-secondary ring-1 ring-secondary/30' : 'border-outline-variant/20 hover:border-outline-variant/40'"
+                class="p-4 rounded-xl bg-surface-container-low border flex flex-col gap-2 text-left transition-colors cursor-pointer"
+              >
                 <Server class="w-5 h-5 text-secondary shrink-0" />
                 <span class="text-xs font-semibold text-on-surface">Platform DevOps</span>
                 <p class="text-[11px] text-on-surface-variant leading-snug">
                   Real-time board sync, WIP limits, and audit telemetry.
                 </p>
-              </div>
+              </button>
 
-              <div class="p-4 rounded-xl bg-surface-container-low border border-outline-variant/20 flex flex-col gap-2">
+              <button
+                type="button"
+                @click="selectedTemplate = 'incident'"
+                :class="selectedTemplate === 'incident' ? 'border-tertiary ring-1 ring-tertiary/30' : 'border-outline-variant/20 hover:border-outline-variant/40'"
+                class="p-4 rounded-xl bg-surface-container-low border flex flex-col gap-2 text-left transition-colors cursor-pointer"
+              >
                 <ShieldAlert class="w-5 h-5 text-tertiary shrink-0" />
                 <span class="text-xs font-semibold text-on-surface">Incident Response</span>
                 <p class="text-[11px] text-on-surface-variant leading-snug">
                   Priority triage, immutable audit logs, and RBAC controls.
                 </p>
-              </div>
+              </button>
             </div>
 
             <!-- Fast Provision Form -->
@@ -261,6 +304,14 @@ async function handleCreateWorkspace(): Promise<void> {
               <h3 class="text-xs font-semibold uppercase tracking-wider text-outline font-mono">
                 Quick Setup Form
               </h3>
+
+              <p
+                v-if="createFormError"
+                data-testid="switch-create-ws-error"
+                class="text-xs text-error bg-error-container/20 border border-error/30 rounded-xl px-3 py-2"
+              >
+                {{ createFormError }}
+              </p>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -276,6 +327,7 @@ async function handleCreateWorkspace(): Promise<void> {
                   <label class="block text-xs font-medium text-on-surface mb-1.5">Identifier Slug</label>
                   <input
                     v-model="newWorkspaceSlug"
+                    @input="handleSlugInput"
                     :disabled="isCreating"
                     class="w-full bg-surface-container text-xs text-on-surface px-3 py-2 rounded-xl border border-outline-variant/20 focus:outline-none focus:ring-2 focus:ring-primary font-mono"
                     placeholder="e.g. stripe-cloud"

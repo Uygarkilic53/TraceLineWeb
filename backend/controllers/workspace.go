@@ -48,6 +48,47 @@ type DeclineInvitationResponse struct {
 	Message string `json:"message" example:"Invitation declined"`
 }
 
+// UpdateWorkspaceRequest represents payload to update workspace metadata.
+type UpdateWorkspaceRequest struct {
+	Name      *string `json:"name,omitempty" example:"Acme Engineering"`
+	LogoURL   *string `json:"logo_url,omitempty" example:"https://example.com/logo.png"`
+	ClearLogo bool    `json:"clear_logo,omitempty"`
+}
+
+func (r *UpdateWorkspaceRequest) UnmarshalJSON(data []byte) error {
+	type Alias UpdateWorkspaceRequest
+	aux := &struct {
+		LogoURLCamel   *string `json:"logoUrl"`
+		ClearLogoCamel bool    `json:"clearLogo"`
+		*Alias
+	}{Alias: (*Alias)(r)}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	if r.LogoURL == nil && aux.LogoURLCamel != nil {
+		r.LogoURL = aux.LogoURLCamel
+	}
+	if !r.ClearLogo && aux.ClearLogoCamel {
+		r.ClearLogo = true
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil {
+		if v, ok := raw["logo_url"]; ok && string(v) == "null" {
+			r.ClearLogo = true
+		}
+		if v, ok := raw["logoUrl"]; ok && string(v) == "null" {
+			r.ClearLogo = true
+		}
+	}
+	return nil
+}
+
+// DeleteWorkspaceRequest represents payload to permanently delete a workspace.
+type DeleteWorkspaceRequest struct {
+	ConfirmSlug      string `json:"confirm_slug"`
+	ConfirmSlugCamel string `json:"confirmSlug"`
+}
+
 // CreateWorkspace godoc
 // @Summary Create a new workspace
 // @Description Creates a new tenant workspace and registers the creator as the workspace owner.
@@ -432,3 +473,93 @@ func (ctrl *WorkspaceController) DeclineInvitation(c echo.Context) error {
 
 // Ensure unused import safety
 var _ = json.Marshal
+
+// UpdateWorkspace godoc
+// @Summary Update workspace settings
+// @Description Updates workspace name and/or logo URL. Restricted to owner and admin roles.
+// @Tags workspaces
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Param request body UpdateWorkspaceRequest true "Workspace Update Payload"
+// @Success 200 {object} domain.Workspace
+// @Failure 400 {object} middleware.ErrorEnvelope "Invalid input"
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 403 {object} middleware.ErrorEnvelope "Forbidden"
+// @Failure 404 {object} middleware.ErrorEnvelope "Workspace not found"
+// @Router /api/v1/workspaces/{slug} [patch]
+func (ctrl *WorkspaceController) UpdateWorkspace(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	actorUserID, _ := c.Get(middleware.ContextKeyUserID).(string)
+
+	var req UpdateWorkspaceRequest
+	if err := c.Bind(&req); err != nil {
+		return middleware.ErrorResponse(c, http.StatusBadRequest, "INVALID_INPUT", "Malformed request body", nil)
+	}
+
+	ws, err := ctrl.service.UpdateWorkspace(c.Request().Context(), workspaceID, actorUserID, req.Name, req.LogoURL, req.ClearLogo)
+	if err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+	return c.JSON(http.StatusOK, ws)
+}
+
+// LeaveWorkspace godoc
+// @Summary Leave workspace
+// @Description Removes the currently authenticated member from the workspace, blocking sole remaining owners.
+// @Tags workspaces
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Success 204 "Left workspace"
+// @Failure 400 {object} middleware.ErrorEnvelope "Last owner required"
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 404 {object} middleware.ErrorEnvelope "Member not found"
+// @Router /api/v1/workspaces/{slug}/members/me [delete]
+func (ctrl *WorkspaceController) LeaveWorkspace(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	userID, _ := c.Get(middleware.ContextKeyUserID).(string)
+
+	if err := ctrl.service.LeaveWorkspace(c.Request().Context(), workspaceID, userID); err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+// DeleteWorkspace godoc
+// @Summary Permanently delete a workspace
+// @Description Permanently deletes the workspace and all nested projects/issues after slug confirmation. Restricted strictly to owner role.
+// @Tags workspaces
+// @Accept json
+// @Produce json
+// @Security Bearer
+// @Param slug path string true "Workspace Slug"
+// @Param request body DeleteWorkspaceRequest false "Slug confirmation payload"
+// @Success 204 "Workspace deleted"
+// @Failure 400 {object} middleware.ErrorEnvelope "Confirmation slug mismatch"
+// @Failure 401 {object} middleware.ErrorEnvelope "Unauthorized"
+// @Failure 403 {object} middleware.ErrorEnvelope "Forbidden: owner required"
+// @Router /api/v1/workspaces/{slug} [delete]
+func (ctrl *WorkspaceController) DeleteWorkspace(c echo.Context) error {
+	workspaceID, _ := c.Get(middleware.ContextKeyWorkspaceID).(string)
+	actorUserID, _ := c.Get(middleware.ContextKeyUserID).(string)
+
+	var req DeleteWorkspaceRequest
+	_ = c.Bind(&req)
+	confirmSlug := req.ConfirmSlug
+	if confirmSlug == "" {
+		confirmSlug = req.ConfirmSlugCamel
+	}
+	if confirmSlug == "" {
+		confirmSlug = c.QueryParam("confirm_slug")
+	}
+
+	if err := ctrl.service.DeleteWorkspace(c.Request().Context(), workspaceID, actorUserID, confirmSlug); err != nil {
+		status, code, msg := middleware.MapDomainError(err)
+		return middleware.ErrorResponse(c, status, code, msg, nil)
+	}
+	return c.NoContent(http.StatusNoContent)
+}

@@ -767,4 +767,125 @@ describe('useBoardStore', () => {
     expect(store.columnsById['col-in-progress'].wipLimit).toBe(0);
     expect(store.columnsById['col-in-progress'].wip_limit).toBe(0);
   });
+
+  it('removes issues on ISSUE_ARCHIVED and ISSUE_DELETED and restores on ISSUE_RESTORED', () => {
+    const store = useBoardStore();
+    store.hydrateBoard(mockBoardPayload);
+    store.setActiveIssue('iss-1');
+
+    store.handleRealtimeEvent({
+      event: 'ISSUE_ARCHIVED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'user-owner',
+      client_mutation_id: 'mut-arch',
+      timestamp: '2026-12-07T12:00:00Z',
+      data: { issue_id: 'iss-1' },
+    });
+    expect(store.issuesById['iss-1']).toBeUndefined();
+    expect(store.activeIssueId).toBeNull();
+
+    store.handleRealtimeEvent({
+      event: 'ISSUE_RESTORED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'user-owner',
+      client_mutation_id: 'mut-rest',
+      timestamp: '2026-12-07T12:01:00Z',
+      data: {
+        issue: {
+          ...mockIssues[0],
+          version: 2,
+          archivedAt: null,
+        },
+      },
+    });
+    expect(store.issuesById['iss-1']).toBeDefined();
+    expect(store.issuesById['iss-1'].version).toBe(2);
+
+    store.handleRealtimeEvent({
+      event: 'ISSUE_DELETED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'user-owner',
+      client_mutation_id: 'mut-del',
+      timestamp: '2026-12-07T12:02:00Z',
+      data: { issue_id: 'iss-1' },
+    });
+    expect(store.issuesById['iss-1']).toBeUndefined();
+  });
+
+  it('hydrates workspace labels and filters issues by labelIds', () => {
+    const store = useBoardStore();
+    store.hydrateBoard({
+      ...mockBoardPayload,
+      labels: [
+        { id: 'lbl-2', workspaceId: 'ws-1', name: 'Frontend', color_hex: '#3b82f6' },
+        { id: 'lbl-1', workspaceId: 'ws-1', name: 'Backend', colorHex: '#ef4444' },
+      ],
+      issues: [
+        {
+          ...mockIssues[0],
+          labels: [{ id: 'lbl-1', name: 'Backend', colorHex: '#ef4444' }],
+        },
+        {
+          ...mockIssues[1],
+          labels: [{ id: 'lbl-2', name: 'Frontend', color_hex: '#3b82f6' }],
+        },
+      ],
+    });
+
+    // Sorted alphabetically by name
+    expect(store.labels.map((l) => l.name)).toEqual(['Backend', 'Frontend']);
+
+    store.setLabelFilter(['lbl-2']);
+    expect(store.filteredIssues.map((i) => i.id)).toEqual(['iss-2']);
+    expect(store.getIssuesByColumn('col-todo').map((i) => i.id)).toEqual(['iss-2']);
+    expect(store.getIssuesByColumn('col-in-progress')).toEqual([]);
+
+    store.upsertLabel({ id: 'lbl-3', workspaceId: 'ws-1', name: 'API', colorHex: '#10b981' });
+    expect(store.labelsById['lbl-3']).toBeDefined();
+
+    store.removeLabel('lbl-2');
+    expect(store.labelsById['lbl-2']).toBeUndefined();
+    expect(store.activeFilters.labelIds).toEqual([]);
+  });
+
+  it('re-sorts columnOrder on updateColumn position change and removes columns on COLUMN_DELETED', () => {
+    const store = useBoardStore();
+    store.hydrateBoard(mockBoardPayload);
+
+    // Initially: col-backlog (1000), col-todo (2000), col-in-progress (3000), col-done (4000)
+    expect(store.columnOrder).toEqual(['col-backlog', 'col-todo', 'col-in-progress', 'col-done']);
+
+    // Move col-done ahead of col-todo via COLUMN_UPDATED
+    store.handleRealtimeEvent({
+      event: 'COLUMN_UPDATED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'user-owner',
+      client_mutation_id: null,
+      timestamp: '2026-12-07T14:00:00Z',
+      data: {
+        column: {
+          ...mockColumns[0],
+          position: 1500,
+        },
+      },
+    });
+    expect(store.columnOrder).toEqual(['col-backlog', 'col-done', 'col-todo', 'col-in-progress']);
+
+    // Remove col-done via COLUMN_DELETED
+    store.handleRealtimeEvent({
+      event: 'COLUMN_DELETED',
+      workspace_id: 'ws-1',
+      project_id: 'proj-1',
+      actor_id: 'user-owner',
+      client_mutation_id: null,
+      timestamp: '2026-12-07T14:05:00Z',
+      data: { column_id: 'col-done' },
+    });
+    expect(store.columnsById['col-done']).toBeUndefined();
+    expect(store.columnOrder).toEqual(['col-backlog', 'col-todo', 'col-in-progress']);
+  });
 });

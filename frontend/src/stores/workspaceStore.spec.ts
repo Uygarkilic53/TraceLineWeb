@@ -23,6 +23,9 @@ vi.mock('@/api/workspace', () => ({
   getNotifications: vi.fn(),
   acceptWorkspaceInvitation: vi.fn(),
   declineWorkspaceInvitation: vi.fn(),
+  updateWorkspace: vi.fn(),
+  leaveWorkspace: vi.fn(),
+  deleteWorkspace: vi.fn(),
 }));
 
 const mockInvitation: WorkspaceInvitation = {

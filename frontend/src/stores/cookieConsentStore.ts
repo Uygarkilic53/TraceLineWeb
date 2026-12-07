@@ -6,10 +6,15 @@
 import { defineStore } from 'pinia';
 import { useBoardStore } from '@/stores/boardStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
+import { useContactWidgetStore } from '@/stores/contactWidgetStore';
 
 export const COOKIE_CONSENT_STORAGE_KEY = 'traceline_cookie_consent';
 export const COOKIE_CONSENT_VERSION = '1.0';
-export const PREFERENCE_STORAGE_KEYS = ['traceline-theme', 'traceline_onboarding_skipped'] as const;
+export const PREFERENCE_STORAGE_KEYS = [
+  'traceline-theme',
+  'traceline_onboarding_skipped',
+  'traceline_contact_docked',
+] as const;
 
 export interface CookieConsentRecord {
   version: string;
@@ -135,6 +140,10 @@ export const useCookieConsentStore = defineStore('cookieConsent', {
           const workspaceStore = useWorkspaceStore();
           if (workspaceStore.onboardingSkipped) {
             localStorage.setItem('traceline_onboarding_skipped', 'true');
+          }
+          const contactWidgetStore = useContactWidgetStore();
+          if (contactWidgetStore.isDocked) {
+            localStorage.setItem('traceline_contact_docked', 'true');
           }
         }
       }

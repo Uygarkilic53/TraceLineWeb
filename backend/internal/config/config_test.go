@@ -158,3 +158,55 @@ func TestRedisAndAllowedOriginsConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestContactAdminEmailConfig(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      map[string]string
+		expected string
+	}{
+		{
+			name: "defaults to admin@mail.maildog.io when empty",
+			env: map[string]string{
+				"CONTACT_ADMIN_EMAIL": "",
+			},
+			expected: "admin@mail.maildog.io",
+		},
+		{
+			name: "normalizes bare domain without @",
+			env: map[string]string{
+				"CONTACT_ADMIN_EMAIL": "mail.maildog.io",
+			},
+			expected: "admin@mail.maildog.io",
+		},
+		{
+			name: "uses explicit email address",
+			env: map[string]string{
+				"CONTACT_ADMIN_EMAIL": "support@traceline.app",
+			},
+			expected: "support@traceline.app",
+		},
+		{
+			name: "falls back to lowercase contact_admin_email",
+			env: map[string]string{
+				"contact_admin_email": "ops@traceline.app",
+			},
+			expected: "ops@traceline.app",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("unexpected error loading config: %v", err)
+			}
+			if cfg.ContactAdminEmail != tc.expected {
+				t.Errorf("expected ContactAdminEmail %q, got %q", tc.expected, cfg.ContactAdminEmail)
+			}
+		})
+	}
+}

@@ -50,6 +50,9 @@ export type ActionType =
   | 'ISSUE_CREATED'
   | 'ISSUE_UPDATED'
   | 'ISSUE_MOVED'
+  | 'ISSUE_ARCHIVED'
+  | 'ISSUE_RESTORED'
+  | 'ISSUE_DELETED'
   | 'ISSUE_CYCLE_CHANGED'
   | 'PRIORITY_CHANGED'
   | 'ASSIGNEE_CHANGED'
@@ -65,8 +68,11 @@ export type WebSocketEventType =
   | 'ISSUE_CREATED'
   | 'ISSUE_UPDATED'
   | 'ISSUE_MOVED'
+  | 'ISSUE_ARCHIVED'
+  | 'ISSUE_RESTORED'
   | 'ISSUE_DELETED'
   | 'COLUMN_UPDATED'
+  | 'COLUMN_DELETED'
   | 'BOARD_REBALANCED'
   | 'COMMENT_ADDED'
   | 'COMMENT_CREATED'
@@ -83,11 +89,16 @@ export interface User {
   email: string;
   fullName: string;
   avatarUrl: string | null;
+  roleTitle?: string;
+  timezone?: string;
+  hasPassword?: boolean;
   authProvider?: string;
   oauthId?: string | null;
   createdAt: string; // ISO 8601
   updatedAt: string; // ISO 8601
   full_name?: string;
+  role_title?: string;
+  has_password?: boolean;
   avatar_url?: string | null;
   auth_provider?: string;
   oauth_id?: string | null;
@@ -344,6 +355,8 @@ export interface Issue {
   due_date?: string | null;
   estimatePoints?: number | null;
   estimate_points?: number | null;
+  archivedAt?: string | null;
+  archived_at?: string | null;
   createdAt?: string;
   created_at?: string;
   updatedAt?: string;
@@ -558,6 +571,9 @@ export interface UpdateIssueRequest {
   assignee_id?: string | null;
   cycle_id?: string | null;
   column_id?: string;
+  estimate_points?: number | null;
+  due_date?: string | null;
+  label_ids?: string[];
   client_mutation_id?: string;
 }
 
@@ -635,10 +651,44 @@ export interface IssueDeletedEventData {
   issueId?: string;
   column_id?: string;
   columnId?: string;
+  key?: string;
+}
+
+export interface IssueArchivedEventData {
+  issue_id?: string;
+  issueId?: string;
+  issue?: IssueDetail;
+}
+
+export interface IssueRestoredEventData {
+  issue_id?: string;
+  issueId?: string;
+  issue?: IssueDetail;
+}
+
+export interface ArchiveIssueRequest {
+  version: number;
+  client_mutation_id?: string;
+}
+
+export interface RestoreIssueRequest {
+  version: number;
+  column_id?: string;
+  client_mutation_id?: string;
+}
+
+export interface DeleteIssueResponse {
+  message: string;
+  issue_id: string;
 }
 
 export interface ColumnUpdatedEventData {
   column: Column;
+}
+
+export interface ColumnDeletedEventData {
+  column_id?: string;
+  columnId?: string;
 }
 
 export interface BoardRebalancedPosition {
@@ -688,8 +738,11 @@ export type WebSocketEvent =
   | WebSocketEventEnvelope<'ISSUE_CREATED', IssueCreatedEventData>
   | WebSocketEventEnvelope<'ISSUE_UPDATED', IssueUpdatedEventData>
   | WebSocketEventEnvelope<'ISSUE_MOVED', IssueMovedEventData>
+  | WebSocketEventEnvelope<'ISSUE_ARCHIVED', IssueArchivedEventData>
+  | WebSocketEventEnvelope<'ISSUE_RESTORED', IssueRestoredEventData>
   | WebSocketEventEnvelope<'ISSUE_DELETED', IssueDeletedEventData>
   | WebSocketEventEnvelope<'COLUMN_UPDATED', ColumnUpdatedEventData>
+  | WebSocketEventEnvelope<'COLUMN_DELETED', ColumnDeletedEventData>
   | WebSocketEventEnvelope<'BOARD_REBALANCED', BoardRebalancedEventData>
   | WebSocketEventEnvelope<'COMMENT_ADDED', CommentAddedEventData>
   | WebSocketEventEnvelope<'COMMENT_CREATED', CommentCreatedEventData>
@@ -801,6 +854,65 @@ export interface SessionInfo {
   isCurrent: boolean;
 }
 
+export interface SessionSummary {
+  id: string;
+  family_id?: string;
+  familyId?: string;
+  user_agent?: string;
+  userAgent?: string;
+  ip_address?: string;
+  ipAddress?: string;
+  created_at?: string;
+  createdAt?: string;
+  expires_at?: string;
+  expiresAt?: string;
+  is_current?: boolean;
+  isCurrent?: boolean;
+}
+
+export interface UpdateProfileRequest {
+  full_name?: string;
+  role_title?: string;
+  timezone?: string;
+}
+
+export interface ChangePasswordRequest {
+  current_password?: string;
+  new_password: string;
+}
+
+export interface DeleteAccountRequest {
+  password?: string;
+  confirmation: string;
+}
+
+export interface UpdateWorkspaceRequest {
+  name?: string;
+  logo_url?: string | null;
+  clear_logo?: boolean;
+}
+
+export interface UpdateProjectRequest {
+  name?: string;
+  description?: string | null;
+}
+
+export interface CreateColumnRequest {
+  name: string;
+  category: ColumnCategory;
+  position?: number;
+  wip_limit?: number;
+  client_mutation_id?: string;
+}
+
+export interface UpdateColumnRequest {
+  name?: string;
+  category?: ColumnCategory;
+  position?: number;
+  wip_limit?: number;
+  client_mutation_id?: string;
+}
+
 export interface UserProfileUpdate {
   fullName?: string;
   email?: string;
@@ -818,6 +930,24 @@ export interface UserPreferences {
   preferredWorkspaceId?: string;
   notificationEmail: boolean;
   keyboardShortcutsEnabled: boolean;
+}
+
+export type ContactReason =
+  | 'bug_report'
+  | 'account_issue'
+  | 'feature_request'
+  | 'security_abuse'
+  | 'general';
+
+export interface ContactSubmitRequest {
+  reason: ContactReason;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  page_url?: string;
+  workspace_slug?: string;
+  website?: string;
 }
 
 export interface PasswordResetToken {
